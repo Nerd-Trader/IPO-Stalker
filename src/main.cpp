@@ -46,11 +46,16 @@ int main(int argc, char **argv)
     RunGuard guard(PROG_NAME "-" UNIQUE_STRING "-" + getUserName());
 
     if (!guard.tryToRun()) {
+        if (guard.notifyRunningInstance()) {
+            return 0;
+        }
         qWarning().noquote() << PROG_NAME " is already running";
         return 1;
     }
 
     MainWindow window;
+    QObject::connect(&guard, &RunGuard::activationRequested, &window, &MainWindow::showAndRaise);
+    guard.startListening();
 
     return application.exec();
 }

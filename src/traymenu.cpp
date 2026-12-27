@@ -1,4 +1,4 @@
-#include <QtGui>
+#include <QAction>
 
 #include "traymenu.hpp"
 
@@ -6,14 +6,23 @@ TrayMenu::TrayMenu(QWidget *parent) :
     QMenu(parent)
 {
     toggleAction = new QAction(tr("Toggle"), this);
+    refreshAction = new QAction(tr("Refresh now"), this);
+    sourcesAction = new QAction(tr("Data sources…"), this);
+    settingsAction = new QAction(tr("Settings…"), this);
     aboutAction = new QAction(tr("About IPO Stalker %1").arg(PROG_VERSION), this);
     quitAction = new QAction(tr("Quit"), this);
 
-    connect(toggleAction, SIGNAL(triggered()), parent, SLOT(toggleHidden()));
-    connect(aboutAction, SIGNAL(triggered()), parent, SLOT(showAbout()));
-    connect(quitAction, SIGNAL(triggered()), parent, SLOT(quitApplication()));
+    connect(toggleAction, &QAction::triggered, this, &TrayMenu::toggleRequested);
+    connect(refreshAction, &QAction::triggered, this, &TrayMenu::refreshRequested);
+    connect(sourcesAction, &QAction::triggered, this, &TrayMenu::sourcesStatusRequested);
+    connect(settingsAction, &QAction::triggered, this, &TrayMenu::settingsRequested);
+    connect(aboutAction, &QAction::triggered, this, &TrayMenu::aboutRequested);
+    connect(quitAction, &QAction::triggered, this, &TrayMenu::quitRequested);
 
     addAction(toggleAction);
+    addAction(refreshAction);
+    addAction(sourcesAction);
+    addAction(settingsAction);
     addSeparator();
     addAction(aboutAction);
     addAction(quitAction);
@@ -21,7 +30,4 @@ TrayMenu::TrayMenu(QWidget *parent) :
 
 TrayMenu::~TrayMenu()
 {
-    delete toggleAction;
-    delete aboutAction;
-    delete quitAction;
 }

@@ -12,6 +12,7 @@
 #include <QUrlQuery>
 
 #include "data-sources/nasdaq.hpp"
+#include "db.hpp"
 #include "ipo.hpp"
 
 // Dates come without zero-padding, e.g. "8/19/2026" (M and d also accept two digits)
@@ -35,10 +36,10 @@ void DataSourceNasdaq::queryData()
 {
     const QDate date = QDate::currentDate();
 
-    // Space out requests to be polite to the API
-    for (int i = 0; i < DATA_SOURCE_NASDAQ_MONTHS; i++) {
+    // Include the previous month so end-of-month listings aren't missed on the 1st of a month
+    for (int i = -1; i < DATA_SOURCE_NASDAQ_MONTHS; i++) {
         const QDate targetDate = date.addMonths(i);
-        QTimer::singleShot(i * DATA_SOURCE_NASDAQ_REQUEST_DELAY * 1000, this, [this, targetDate]() {
+        QTimer::singleShot((i + 1) * DATA_SOURCE_NASDAQ_REQUEST_DELAY * 1000, this, [this, targetDate]() {
             scrapeMonthsData(targetDate);
         });
     }
@@ -79,7 +80,7 @@ void DataSourceNasdaq::parseRows(const QJsonArray& rows, const IpoStatus status,
         if (ipo.stock_exchange == "N/A") {
             ipo.stock_exchange.clear();
         }
-        ipo.ticker = ipoObj["proposedTickerSymbol"].toString();
+        ipo.ticker = Db::sanitizeTicker(ipoObj["proposedTickerSymbol"].toString());
 
         switch (status) {
             case IPO_STATUS_FILED:

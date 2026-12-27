@@ -7,6 +7,7 @@
 #include <QLocale>
 
 #include "data-sources/otcbb-swingtradebot.hpp"
+#include "db.hpp"
 #include "html.hpp"
 #include "ipo.hpp"
 
@@ -31,29 +32,48 @@ QList<Ipo> DataSourceOtcbbSwingtradebot::parsePage(const QString& html, const QD
         return ipos;
     }
 
-    // Columns get added and rearranged over time, so locate them by their header names
+    // Locate the IPO table and its columns by header names (the page may contain other tables)
+    QString targetTable = tables.first();
     int tickerCol = 1, nameCol = 2, daysCol = 8, dateCol = -1, exchangeCol = -1;
-    {
-        const QStringList headerCells = Html::tableRows(Html::elements(tables.first(), "thead").value(0)).value(0);
+    bool hasExplicitHeader = false;
+
+    for (const QString& table : tables) {
+        const QString thead = Html::elements(table, "thead").value(0);
+        const QStringList headerCells = Html::tableRows(thead.isEmpty() ? table : thead).value(0);
+        int foundTicker = -1, foundName = -1, foundDays = -1, foundDate = -1, foundExchange = -1;
         for (int i = 0; i < headerCells.size(); i++) {
             const QString header = headerCells[i].toLower();
             if (header == "symbol" || header == "ticker") {
-                tickerCol = i;
+                foundTicker = i;
             } else if (header == "name" || header.contains("company")) {
-                nameCol = i;
+                foundName = i;
             } else if (header.contains("days")) {
-                daysCol = i;
+                foundDays = i;
             } else if (header.contains("date")) {
-                dateCol = i;
+                foundDate = i;
             } else if (header.contains("exchange")) {
-                exchangeCol = i;
+                foundExchange = i;
             }
+        }
+        if (foundTicker > -1 && foundName > -1) {
+            targetTable = table;
+            tickerCol = foundTicker;
+            nameCol = foundName;
+            daysCol = foundDays;
+            dateCol = foundDate;
+            exchangeCol = foundExchange;
+            hasExplicitHeader = true;
+            break;
         }
     }
 
-    const QString tbody = Html::elements(tables.first(), "tbody").value(0);
+    const QString tbody = Html::elements(targetTable, "tbody").value(0);
+    QList<QStringList> rows = Html::tableRows(tbody.isEmpty() ? targetTable : tbody);
+    if (tbody.isEmpty() && hasExplicitHeader && !rows.isEmpty()) {
+        rows.removeFirst();
+    }
 
-    for (const QStringList& cells : Html::tableRows(tbody)) {
+    for (const QStringList& cells : rows) {
         if (cells.size() <= qMax(tickerCol, nameCol) || cells[nameCol].isEmpty()) {
             continue;
         }
@@ -68,7 +88,7 @@ QList<Ipo> DataSourceOtcbbSwingtradebot::parsePage(const QString& html, const QD
             }
         }
         if (!listingDate.isValid() && daysCol > -1 && daysCol < cells.size()) {
-            bool ok;
+            bool ok = false;
             const int daysOld = cells[daysCol].toInt(&ok);
             if (ok) {
                 listingDate = today.addDays(-daysOld);
@@ -79,7 +99,7 @@ QList<Ipo> DataSourceOtcbbSwingtradebot::parsePage(const QString& html, const QD
         }
 
         Ipo ipo;
-        ipo.ticker = cells[tickerCol];
+        ipo.ticker = Db::sanitizeTicker(cells[tickerCol]);
         ipo.company_name = cells[nameCol];
         ipo.stock_exchange = (exchangeCol > -1 && exchangeCol < cells.size()) ? cells[exchangeCol] : "OTC Markets";
         ipo.status = IPO_STATUS_PRICED;

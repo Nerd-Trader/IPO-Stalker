@@ -8,9 +8,11 @@
 #include <QCoreApplication>
 #include <QDate>
 #include <QDebug>
+#include <QTemporaryDir>
 
 #include "data-sources/asx.hpp"
 #include "data-sources/euronext.hpp"
+#include "data-sources/finnhub.hpp"
 #include "data-sources/jpx.hpp"
 #include "data-sources/nasdaq.hpp"
 #include "data-sources/nseindia.hpp"
@@ -41,7 +43,15 @@ static int checks = 0;
 static void testHtml()
 {
     CHECK_EQ(Html::decodeEntities("A &amp; B &#39;x&#x27; &lt;&gt;"), QString("A & B 'x' <>"));
+    CHECK_EQ(Html::decodeEntities("&Oslash;resund &Eacute;nergie &Uuml;ber"), QString("Øresund Énergie Über"));
+    // Invalid numeric code points (NUL, surrogate, out-of-range) are left undecoded
+    CHECK_EQ(Html::decodeEntities("&#0;&#xD800;&#x110000;"), QString("&#0;&#xD800;&#x110000;"));
     CHECK_EQ(Html::toText("<b>Foo</b>&nbsp; <i>Bar</i>\n  Baz<br/>Qux"), QString("Foo Bar Baz Qux"));
+    CHECK_EQ(Html::toText("<p>Hello</p><p>World</p>"), QString("Hello World"));
+    CHECK_EQ(
+        Html::firstHttpHref("<a href=\"mailto:info@example.com\">mail</a> <a href=\"https://example.com/a&amp;b\">site</a>"),
+        QString("https://example.com/a&b")
+    );
 
     const QList<QStringList> rows = Html::tableRows(
         "<table><tr><th>A</th><th>B</th></tr>"
@@ -168,29 +178,84 @@ static void testAsx()
     CHECK_EQ(ipos[0].company_name, QString("Capability X Limited"));
     CHECK_EQ(ipos[0].ticker, QString("CX8"));
     CHECK_EQ(ipos[0].expected_date.date(), QDate(2026, 11, 12));
-    CHECK_EQ(ipos[0].company_website, QUrl("https://capabilityx.com.au"));
+    CHECK_EQ(ipos[0].expected_date.time(), QTime(12, 0));
+    CHECK_EQ(ipos[0].expected_date.offsetFromUtc(), 11 * 3600);
+    CHECK_EQ(ipos[0].company_website, QUrl("http://capabilityx.com.au"));
     CHECK_EQ(ipos[0].market_sector, QString("Mining exploration (uranium)"));
     CHECK_EQ(ipos[0].region, IPO_REGION_OC_AUSTRALIA);
     CHECK_EQ(ipos[1].company_name, QString("Super Minerals Ltd."));
     CHECK_EQ(ipos[1].status, IPO_STATUS_WITHDRAWN);
     CHECK_EQ(ipos[1].ticker, QString("SUP"));
     CHECK_EQ(ipos[2].status, IPO_STATUS_FILED);
+
+    // Email addresses must not be mistaken for website domains, and TBA ticker is cleared
+    const QString edgeHtml =
+        "<h3>Email Only Ltd - TBA</h3>"
+        "<table>"
+        "<tr><td>Listing date</td><td>TBA</td></tr>"
+        "<tr><td>Security code</td><td>TBA</td></tr>"
+        "<tr><td>Contact details</td><td>Mr.John Smith john.smith@registry.com.au</td></tr>"
+        "</table>";
+    const QList<Ipo> edgeIpos = DataSourceAsx::parsePage(edgeHtml);
+    CHECK_EQ(edgeIpos.size(), 1);
+    if (edgeIpos.size() == 1) {
+        CHECK(edgeIpos[0].ticker.isEmpty());
+        CHECK(edgeIpos[0].company_website.isEmpty());
+    }
+}
+
+static void testFinnhub()
+{
+    const QByteArray json = R"({
+        "ipoCalendar": [
+            {"date": "2026-10-15", "exchange": "NASDAQ Global", "name": "Nova Bio Inc.", "status": "expected", "symbol": "NOVA"},
+            {"date": "2026-09-20", "exchange": "N/A", "name": "Past Corp", "status": "priced", "symbol": "N/A"},
+            {"date": "2026-08-01", "exchange": "NYSE", "name": null, "status": "filed", "symbol": "SKIP"},
+            {"date": "2026-11-01", "exchange": "NYSE", "name": "Withdrawn Co", "status": "withdrawn", "symbol": "WDR"}
+        ]
+    })";
+
+    const QList<Ipo> ipos = DataSourceFinnhub::parseCalendar(json);
+    CHECK_EQ(ipos.size(), 3);
+    if (ipos.size() == 3) {
+        CHECK_EQ(ipos[0].company_name, QString("Nova Bio Inc."));
+        CHECK_EQ(ipos[0].ticker, QString("NOVA"));
+        CHECK_EQ(ipos[0].status, IPO_STATUS_EXPECTED);
+        CHECK_EQ(ipos[0].expected_date.date(), QDate(2026, 10, 15));
+        CHECK_EQ(ipos[1].status, IPO_STATUS_PRICED);
+        CHECK(ipos[1].stock_exchange.isEmpty());
+        CHECK(ipos[1].ticker.isEmpty());
+        CHECK_EQ(ipos[2].status, IPO_STATUS_WITHDRAWN);
+        CHECK_EQ(ipos[2].withdrawn_date.date(), QDate(2026, 11, 1));
+    }
+
+    CHECK(DataSourceFinnhub::parseCalendar("{}").isEmpty());
+    CHECK(DataSourceFinnhub::parseCalendar("not json").isEmpty());
 }
 
 static void testNseIndia()
 {
-    const QByteArray current = R"([{"symbol": "SRM", "companyName": "SRM Contractors Limited", "series": "EQ",
-        "issueStartDate": "26-Mar-2024", "issueEndDate": "28-Mar-2024", "status": "Active"}])";
+    const QByteArray current = R"([
+        {"symbol": "SRM", "companyName": "SRM Contractors Limited", "series": "EQ",
+         "issueStartDate": "26-Mar-2024", "issueEndDate": "28-Mar-2024", "status": "Active"},
+        {"symbol": "DEBT1", "companyName": "Bond Issuer Ltd", "series": "DEBT",
+         "issueStartDate": "26-Mar-2024", "issueEndDate": "28-Mar-2024", "status": "Active"},
+        {"symbol": "UPCM", "companyName": "Upcoming Tech Ltd", "series": "EQ",
+         "issueStartDate": "10-Apr-2024", "issueEndDate": "-", "status": "Upcoming"}
+    ])";
     const QByteArray past = R"([{"symbol": "NAMAN", "companyName": "Naman In-Store (India) Limited",
         "ipoStartDate": "22-MAR-2024", "ipoEndDate": "27-MAR-2024", "listingDate": "03-APR-2024", "securityType": "SME"},
         {"symbol": "NOLIST", "company": "Not Listed Yet Ltd", "ipoEndDate": "27-MAR-2024", "listingDate": "-", "securityType": "EQ"}])";
 
     QList<Ipo> ipos = DataSourceNseIndia::parseIssues(current, false);
-    CHECK_EQ(ipos.size(), 1);
-    if (ipos.size() == 1) {
+    CHECK_EQ(ipos.size(), 2);
+    if (ipos.size() == 2) {
         CHECK_EQ(ipos[0].status, IPO_STATUS_EXPECTED);
         CHECK_EQ(ipos[0].expected_date.date(), QDate(2024, 3, 28));
         CHECK_EQ(ipos[0].stock_exchange, QString("NSE"));
+        CHECK_EQ(ipos[1].ticker, QString("UPCM"));
+        CHECK_EQ(ipos[1].status, IPO_STATUS_FILED);
+        CHECK_EQ(ipos[1].filed_date.date(), QDate(2024, 4, 10));
     }
 
     ipos = DataSourceNseIndia::parseIssues(past, true);
@@ -207,6 +272,7 @@ static void testNseIndia()
 static void testSwingtradebot()
 {
     const QString html =
+        "<table><tr><td>Summary</td><td>1</td></tr></table>"
         "<table><thead><tr><th></th><th>Symbol</th><th>Name</th><th>IPO Price</th><th>Price</th>"
         "<th>Change</th><th>Volume</th><th>Exchange</th><th>Days Since IPO</th></tr></thead><tbody>"
         "<tr><td>1</td><td>ABCD</td><td>Alphabet Soup Corp</td><td>4.00</td><td>5.10</td><td>+2%</td>"
@@ -280,6 +346,114 @@ static void testMerge()
     withdrawn.status = IPO_STATUS_WITHDRAWN;
     CHECK(Db::mergeIpo(&existing, &withdrawn, "a"));
     CHECK_EQ(existing.status, IPO_STATUS_WITHDRAWN);
+
+    // Unknown regions and placeholder tickers must not cause false merges
+    Ipo unk1, unk2;
+    unk1.company_name = "Alpha One";
+    unk1.ticker = "SAME";
+    unk1.region = IPO_REGION_UNKNOWN;
+    unk2.company_name = "Beta Two";
+    unk2.ticker = "SAME";
+    unk2.region = IPO_REGION_UNKNOWN;
+    CHECK(!Db::checkIfSameIpo(&unk1, &unk2));
+
+    Ipo tba1, tba2;
+    tba1.company_name = "Gamma Co";
+    tba1.ticker = "TBA";
+    tba1.region = IPO_REGION_OC_AUSTRALIA;
+    tba2.company_name = "Delta Co";
+    tba2.ticker = "TBA";
+    tba2.region = IPO_REGION_OC_AUSTRALIA;
+    CHECK(!Db::checkIfSameIpo(&tba1, &tba2));
+
+    // Recycled ticker years apart must not merge
+    Ipo oldIpo, newIpo;
+    oldIpo.company_name = "Old Company";
+    oldIpo.ticker = "RECY";
+    oldIpo.region = IPO_REGION_NA_USA;
+    oldIpo.withdrawn_date = QDateTime(QDate(2024, 1, 10), QTime(0, 0));
+    newIpo.company_name = "New Company";
+    newIpo.ticker = "RECY";
+    newIpo.region = IPO_REGION_NA_USA;
+    newIpo.expected_date = QDateTime(QDate(2026, 6, 10), QTime(0, 0));
+    CHECK(!Db::checkIfSameIpo(&oldIpo, &newIpo));
+
+    // Source precedence prevents ping-ponging between primary exchange and aggregator
+    Ipo nasdaqRec;
+    nasdaqRec.company_name = "Widget Corp";
+    nasdaqRec.ticker = "WDGT";
+    nasdaqRec.region = IPO_REGION_NA_USA;
+    nasdaqRec.stock_exchange = "NASDAQ Global";
+    nasdaqRec.status = IPO_STATUS_EXPECTED;
+    nasdaqRec.expected_date = QDateTime(QDate(2026, 11, 10), QTime(0, 0));
+    nasdaqRec.last_notification = 24;
+    nasdaqRec.sources << "nasdaq.com";
+
+    Ipo finnhubRec;
+    finnhubRec.company_name = "Widget Corp";
+    finnhubRec.ticker = "WDGT";
+    finnhubRec.region = IPO_REGION_NA_USA;
+    finnhubRec.stock_exchange = "NASDAQ";
+    finnhubRec.market_sector = "Technology";
+    finnhubRec.status = IPO_STATUS_EXPECTED;
+    finnhubRec.expected_date = QDateTime(QDate(2026, 11, 11), QTime(0, 0));
+
+    CHECK(Db::mergeIpo(&nasdaqRec, &finnhubRec, "finnhub.io"));
+    CHECK_EQ(nasdaqRec.stock_exchange, QString("NASDAQ Global"));
+    CHECK_EQ(nasdaqRec.expected_date.date(), QDate(2026, 11, 10));
+    CHECK_EQ(nasdaqRec.last_notification, 24); // not reset by lower-priority disagreement
+    CHECK_EQ(nasdaqRec.market_sector, QString("Technology")); // missing field still enriched
+    // Re-running finnhub.io must be a no-op (no ping-pong)
+    CHECK(!Db::mergeIpo(&nasdaqRec, &finnhubRec, "finnhub.io"));
+}
+
+static void testDbSqlite()
+{
+    QTemporaryDir tempDir;
+    CHECK(tempDir.isValid());
+    if (!tempDir.isValid()) {
+        return;
+    }
+
+    int savedId = 0;
+    {
+        Db db(tempDir.path());
+        Ipo ipo;
+        ipo.company_name = "SQLite Test Corp";
+        ipo.ticker = "SQLT";
+        ipo.region = IPO_REGION_NA_USA;
+        ipo.stock_exchange = "NASDAQ";
+        ipo.status = IPO_STATUS_EXPECTED;
+        ipo.expected_date = QDateTime(QDate(2026, 12, 15), QTime(0, 0));
+
+        const QList<Ipo> batch = { ipo };
+        const QString source = "nasdaq.com";
+        db.processNewlyObtainedData(&batch, &source);
+        CHECK_EQ(db.ipos().size(), 1);
+        if (db.ipos().size() == 1) {
+            savedId = db.ipos().first().id;
+            CHECK(savedId > 0);
+            db.toggleImportant(savedId);
+            db.setLastNotifications({ qMakePair(savedId, 24) });
+            db.setNotes(savedId, "Watch opening auction");
+        }
+    }
+
+    {
+        Db db2(tempDir.path());
+        db2.readRecords();
+        CHECK_EQ(db2.ipos().size(), 1);
+        if (db2.ipos().size() == 1) {
+            const Ipo& reloaded = db2.ipos().first();
+            CHECK_EQ(reloaded.id, savedId);
+            CHECK_EQ(reloaded.company_name, QString("SQLite Test Corp"));
+            CHECK_EQ(reloaded.ticker, QString("SQLT"));
+            CHECK(reloaded.is_important);
+            CHECK_EQ(reloaded.last_notification, 24);
+            CHECK_EQ(reloaded.notes, QString("Watch opening auction"));
+            CHECK_EQ(reloaded.sources, QStringList({ "nasdaq.com" }));
+        }
+    }
 }
 
 int main(int argc, char** argv)
@@ -291,9 +465,11 @@ int main(int argc, char** argv)
     testEuronext();
     testJpx();
     testAsx();
+    testFinnhub();
     testNseIndia();
     testSwingtradebot();
     testMerge();
+    testDbSqlite();
 
     qInfo().noquote() << QString("%1 checks, %2 failure(s)").arg(checks).arg(failures);
 

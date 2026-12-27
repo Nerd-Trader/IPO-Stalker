@@ -12,6 +12,7 @@
 #include <QUrlQuery>
 
 #include "data-sources/finnhub.hpp"
+#include "db.hpp"
 #include "ipo.hpp"
 
 #ifdef DEBUG
@@ -43,17 +44,16 @@ QString DataSourceFinnhub::getCurrentDate(int monthDiff)
 
 void DataSourceFinnhub::queryData()
 {
-    /* No GUI configuration yet, but adding
-        [Secrets]
-        finnhubApiKey=your_secret_finnhub_api_key
-       to
-        ~/.config/ipo-stalker/ipo-stalker.ini
-       will do the job.
-    */
-    QString finnhubApiKey;
-    if (settings->get("Secrets/finnhubApiKey").size() > 0) {
-        finnhubApiKey = settings->get("Secrets/finnhubApiKey");
+    settings->sync();
+    const QString finnhubApiKey = settings->get("Secrets/finnhubApiKey").trimmed();
+    if (finnhubApiKey.isEmpty()) {
+        reportNotice(tr("API key not configured"));
+#ifdef DEBUG
+        qDebug().noquote() << "No API key found for" << *getName();
+#endif
+        return;
     }
+
     QUrlQuery query;
     QUrl url = QUrl("https://finnhub.io/api/v1/calendar/ipo");
 
@@ -61,70 +61,85 @@ void DataSourceFinnhub::queryData()
     query.addQueryItem("to", getCurrentDate(3));
     url.setQuery(query);
 
-    if (finnhubApiKey.isEmpty()) {
-#ifdef DEBUG
-        qDebug().noquote() << "No API key found for" << *getName();
-#endif
-        return;
-    }
-
     get(url, [this](int status, const QByteArray& body) {
         parseReply(status, body);
     }, { { "X-Finnhub-Token", finnhubApiKey.toUtf8() } });
 }
 
+QList<Ipo> DataSourceFinnhub::parseCalendar(const QByteArray& json)
+{
+    QList<Ipo> ipos;
+    QJsonParseError jsonParseError;
+    const QJsonDocument jsonDocument = QJsonDocument::fromJson(json, &jsonParseError);
+    if (jsonParseError.error != QJsonParseError::NoError || !jsonDocument.isObject()) {
+        return ipos;
+    }
+
+    const QJsonObject jsonRoot = jsonDocument.object();
+    if (!jsonRoot.contains("ipoCalendar") || !jsonRoot["ipoCalendar"].isArray()) {
+        return ipos;
+    }
+
+    const QJsonArray dataArray = jsonRoot["ipoCalendar"].toArray();
+    for (const QJsonValue& item : dataArray) {
+        if (!item.isObject()) {
+            continue;
+        }
+        const QJsonObject ipoObj = item.toObject();
+        const QString name = ipoObj["name"].toString().trimmed();
+        if (name.isEmpty()) {
+            continue;
+        }
+
+        Ipo ipo;
+        ipo.company_name = name;
+
+        const QString statusString = ipoObj["status"].toString().trimmed().toLower();
+        if (statusString == "filed") {
+            ipo.status = IPO_STATUS_FILED;
+        } else if (statusString == "expected") {
+            ipo.status = IPO_STATUS_EXPECTED;
+        } else if (statusString == "priced") {
+            ipo.status = IPO_STATUS_PRICED;
+        } else if (statusString == "withdrawn") {
+            ipo.status = IPO_STATUS_WITHDRAWN;
+        } else {
+            ipo.status = IPO_STATUS_UNKNOWN;
+        }
+
+        const QDate parsedDate = QDate::fromString(ipoObj["date"].toString().trimmed(), DATA_SOURCE_FINNHUB_DATE_FORMAT);
+        const QDateTime date = parsedDate.isValid() ? QDateTime(parsedDate, QTime(0, 0)) : QDateTime();
+        if (ipo.status == IPO_STATUS_FILED) {
+            ipo.filed_date = date;
+        } else if (ipo.status == IPO_STATUS_EXPECTED) {
+            ipo.expected_date = date;
+        } else if (ipo.status == IPO_STATUS_PRICED) {
+            ipo.priced_date = date;
+        } else if (ipo.status == IPO_STATUS_WITHDRAWN) {
+            ipo.withdrawn_date = date;
+        }
+
+        ipo.region = IPO_REGION_NA_USA;
+        ipo.stock_exchange = ipoObj["exchange"].toString().trimmed();
+        if (ipo.stock_exchange == "N/A") {
+            ipo.stock_exchange.clear();
+        }
+        ipo.ticker = Db::sanitizeTicker(ipoObj["symbol"].toString());
+
+        ipos.append(ipo);
+    }
+
+    return ipos;
+}
+
 void DataSourceFinnhub::parseReply(int status, const QByteArray& body)
 {
-    if (status == 200) {
-        QJsonParseError jsonParseError;
-        QJsonDocument jsonDocument = QJsonDocument::fromJson(body, &jsonParseError);
-        if (jsonParseError.error != QJsonParseError::NoError) {
-            return;
-        }
-        QJsonObject jsonRoot = jsonDocument.object();
-        if (jsonRoot["ipoCalendar"] == QJsonValue::Undefined) {
-            return;
-        }
-        QJsonArray dataArray = jsonRoot["ipoCalendar"].toArray();
+    if (status != 200) {
+        return;
+    }
 
-        QList<Ipo> ipos;
-        foreach (const QJsonValue &item, dataArray) {
-            Ipo ipo;
-            QJsonObject ipoObj = item.toObject();
-
-            if (ipoObj["name"] == QJsonValue::Undefined) {
-                continue;
-            }
-
-            ipo.company_name = ipoObj["name"].toString();
-            QString statusString = ipoObj["status"].toString();
-            if (statusString == "filed") {
-                ipo.status = IPO_STATUS_FILED;
-            } else if (statusString == "expected") {
-                ipo.status = IPO_STATUS_EXPECTED;
-            } else if (statusString == "priced") {
-                ipo.status = IPO_STATUS_PRICED;
-            } else if (statusString == "withdrawn") {
-                ipo.status = IPO_STATUS_WITHDRAWN;
-            } else {
-                ipo.status = IPO_STATUS_UNKNOWN;
-            }
-            QDateTime date = QDateTime::fromString(ipoObj["date"].toString(), DATA_SOURCE_FINNHUB_DATE_FORMAT);
-            if (ipo.status == IPO_STATUS_FILED) {
-                ipo.filed_date = date;
-            } else if (ipo.status == IPO_STATUS_EXPECTED) {
-                ipo.expected_date = date;
-            } else if (ipo.status == IPO_STATUS_PRICED) {
-                ipo.priced_date = date;
-            } else if (ipo.status == IPO_STATUS_WITHDRAWN) {
-                ipo.withdrawn_date = date;
-            }
-            ipo.region = IPO_REGION_NA_USA;
-            ipo.stock_exchange = ipoObj["exchange"].toString();
-            ipo.ticker = ipoObj["symbol"].toString();
-
-            ipos.append(ipo);
-        }
+    const QList<Ipo> ipos = parseCalendar(body);
+    if (!ipos.isEmpty()) {
         emit ipoInfoObtainedSignal(ipos);
     }
 }

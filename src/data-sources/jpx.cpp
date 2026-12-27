@@ -10,6 +10,7 @@
 #include <QRegularExpression>
 
 #include "data-sources/jpx.hpp"
+#include "db.hpp"
 #include "html.hpp"
 #include "ipo.hpp"
 
@@ -54,7 +55,7 @@ QList<Ipo> DataSourceJpx::parsePage(const QString& html, const QDate& today)
     static const QStringList segments = { "Prime", "Standard", "Growth", "TOKYO PRO Market" };
 
     QList<Ipo> ipos;
-    Ipo* current = nullptr;
+    int currentIndex = -1;
 
     // Every company spans two table rows:
     //   1st: Date of Listing (Date of Listing Approval), Issue Name, Code, ...
@@ -62,40 +63,48 @@ QList<Ipo> DataSourceJpx::parsePage(const QString& html, const QDate& today)
     for (const QStringList& cells : Html::tableRows(html)) {
         if (cells.size() >= 3 && codeRe.match(cells[2]).hasMatch()) {
             const QList<QDate> dates = parseDates(cells[0]);
-            if (dates.isEmpty() || cells[1].isEmpty()) {
-                current = nullptr;
+            const bool isCancelled = cells[0].contains("cancel", Qt::CaseInsensitive);
+            if ((dates.isEmpty() && !isCancelled) || cells[1].isEmpty()) {
+                currentIndex = -1;
                 continue;
             }
 
             Ipo ipo;
-            ipo.company_name = QString(cells[1]).remove(footnoteRe);
-            ipo.ticker = cells[2];
+            ipo.company_name = QString(cells[1]).remove(footnoteRe).trimmed();
+            ipo.ticker = Db::sanitizeTicker(cells[2]);
             ipo.region = IPO_REGION_EA_JAPAN;
             ipo.stock_exchange = "TSE";
 
-            const QDate listingDate = dates[0];
-            if (listingDate > today) {
-                ipo.status = IPO_STATUS_EXPECTED;
-                ipo.expected_date = QDateTime(listingDate, QTime(0, 0));
+            if (isCancelled) {
+                ipo.status = IPO_STATUS_WITHDRAWN;
+                if (!dates.isEmpty()) {
+                    ipo.filed_date = QDateTime(dates.last(), QTime(0, 0));
+                }
             } else {
-                ipo.status = IPO_STATUS_PRICED;
-                ipo.priced_date = QDateTime(listingDate, QTime(0, 0));
-            }
-            // Listing approval date
-            if (dates.size() > 1) {
-                ipo.filed_date = QDateTime(dates[1], QTime(0, 0));
+                const QDate listingDate = dates[0];
+                if (listingDate > today) {
+                    ipo.status = IPO_STATUS_EXPECTED;
+                    ipo.expected_date = QDateTime(listingDate, QTime(0, 0));
+                } else {
+                    ipo.status = IPO_STATUS_PRICED;
+                    ipo.priced_date = QDateTime(listingDate, QTime(0, 0));
+                }
+                // Listing approval date
+                if (dates.size() > 1) {
+                    ipo.filed_date = QDateTime(dates[1], QTime(0, 0));
+                }
             }
 
             ipos.append(ipo);
-            current = &ipos.last();
-        } else if (current != nullptr && !cells.isEmpty()) {
+            currentIndex = static_cast<int>(ipos.size()) - 1;
+        } else if (currentIndex >= 0 && !cells.isEmpty()) {
             for (const QString& segment : segments) {
                 if (cells[0].startsWith(segment, Qt::CaseInsensitive)) {
-                    current->stock_exchange = QString("TSE %1").arg(segment);
+                    ipos[currentIndex].stock_exchange = QString("TSE %1").arg(segment);
                     break;
                 }
             }
-            current = nullptr;
+            currentIndex = -1;
         }
     }
 

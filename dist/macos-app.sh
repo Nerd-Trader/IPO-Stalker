@@ -10,6 +10,7 @@ root=$(cd "$(dirname "$0")/.." && pwd)
 BUILD=${BUILD:-$root/build}
 ARCH=${ARCH:-$(uname -m)}
 src="$BUILD/ipo-stalker.app"
+stage="$BUILD/ipo-stalker-stage.app"
 app="$BUILD/IPO Stalker.app"
 iconset="$BUILD/ipo-stalker.iconset"
 
@@ -19,13 +20,17 @@ case "$ARCH" in
     *) echo "Unsupported ARCH: $ARCH" >&2; exit 1 ;;
 esac
 
-rm -rf "$app" "$iconset"
+rm -rf "$stage" "$app" "$iconset"
 
-# Copy Qt frameworks and plugins (platform, SQLite driver, etc) into the bundle
-macdeployqt "$src" -always-overwrite
+# Stage a copy so CMake's build/ipo-stalker.app is not mutated in-place
+cp -R "$src" "$stage"
+
+# Copy Qt frameworks and plugins (platform, SQLite driver, etc) into the staged bundle
+macdeployqt "$stage" -always-overwrite
 
 # Keep only the requested architecture
-ditto --arch "$ARCH" "$src" "$app"
+ditto --arch "$ARCH" "$stage" "$app"
+rm -rf "$stage"
 
 # Icon: render every size iconutil wants from the large source PNG
 mkdir -p "$iconset"

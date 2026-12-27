@@ -14,6 +14,12 @@ QString decodeEntities(const QString& input)
         { "eacute", "é" }, { "egrave", "è" }, { "aacute", "á" }, { "agrave", "à" },
         { "oacute", "ó" }, { "ouml", "ö" }, { "uuml", "ü" }, { "auml", "ä" },
         { "oslash", "ø" }, { "aring", "å" }, { "aelig", "æ" }, { "ccedil", "ç" },
+        { "Eacute", "É" }, { "Egrave", "È" }, { "Aacute", "Á" }, { "Agrave", "À" },
+        { "Oacute", "Ó" }, { "Ouml", "Ö" }, { "Uuml", "Ü" }, { "Auml", "Ä" },
+        { "Oslash", "Ø" }, { "Aring", "Å" }, { "AElig", "Æ" }, { "Ccedil", "Ç" },
+        { "copy", "©" }, { "reg", "®" }, { "trade", "™" }, { "euro", "€" },
+        { "pound", "£" }, { "yen", "¥" }, { "middot", "·" }, { "bull", "•" },
+        { "times", "×" }, { "minus", "−" },
     };
 
     QString result;
@@ -28,16 +34,16 @@ QString decodeEntities(const QString& input)
         QString replacement = m.captured(0);
 
         if (entity.startsWith("#x") || entity.startsWith("#X")) {
-            bool ok;
+            bool ok = false;
             const uint code = entity.mid(2).toUInt(&ok, 16);
-            if (ok) {
+            if (ok && code > 0 && code <= 0x10FFFF && !(code >= 0xD800 && code <= 0xDFFF)) {
                 const char32_t c = code;
                 replacement = QString::fromUcs4(&c, 1);
             }
         } else if (entity.startsWith('#')) {
-            bool ok;
+            bool ok = false;
             const uint code = entity.mid(1).toUInt(&ok, 10);
-            if (ok) {
+            if (ok && code > 0 && code <= 0x10FFFF && !(code >= 0xD800 && code <= 0xDFFF)) {
                 const char32_t c = code;
                 replacement = QString::fromUcs4(&c, 1);
             }
@@ -63,12 +69,14 @@ QString toText(const QString& html)
     static const QRegularExpression scriptRe("<(script|style)\\b.*?</\\1\\s*>",
         QRegularExpression::CaseInsensitiveOption | QRegularExpression::DotMatchesEverythingOption);
     static const QRegularExpression brRe("<br\\s*/?>", QRegularExpression::CaseInsensitiveOption);
+    static const QRegularExpression blockEndRe("</(?:p|div|li|tr|h[1-6])\\s*>", QRegularExpression::CaseInsensitiveOption);
     static const QRegularExpression tagRe("<[^>]*>");
     static const QRegularExpression wsRe("\\s+");
 
     QString text = html;
     text.remove(scriptRe);
     text.replace(brRe, " ");
+    text.replace(blockEndRe, " ");
     text.remove(tagRe);
     text = decodeEntities(text);
     text.replace(QChar(0x00A0), ' ');
@@ -92,7 +100,30 @@ QStringList elements(const QString& html, const QString& tag)
     return result;
 }
 
-QList<QStringList> tableRows(const QString& html)
+QString firstHttpHref(const QString& html)
+{
+    static const QRegularExpression hrefRe(
+        "<a\\b[^>]*\\bhref\\s*=\\s*(?:\"([^\"]*)\"|'([^']*)'|([^\\s>]+))",
+        QRegularExpression::CaseInsensitiveOption
+    );
+
+    QRegularExpressionMatchIterator it = hrefRe.globalMatch(html);
+    while (it.hasNext()) {
+        const QRegularExpressionMatch m = it.next();
+        QString url = !m.captured(1).isEmpty() ? m.captured(1)
+                    : !m.captured(2).isEmpty() ? m.captured(2)
+                    : m.captured(3);
+        url = decodeEntities(url).trimmed();
+        if (url.startsWith("http://", Qt::CaseInsensitive) ||
+            url.startsWith("https://", Qt::CaseInsensitive)) {
+            return url;
+        }
+    }
+
+    return QString();
+}
+
+QList<QStringList> tableRowsRaw(const QString& html)
 {
     static const QRegularExpression cellRe("<t([dh])\\b[^>]*>(.*?)(?=<t[dh]\\b|</tr\\s*>|$)",
         QRegularExpression::CaseInsensitiveOption | QRegularExpression::DotMatchesEverythingOption);
@@ -103,11 +134,27 @@ QList<QStringList> tableRows(const QString& html)
         QStringList cells;
         QRegularExpressionMatchIterator it = cellRe.globalMatch(rowHtml);
         while (it.hasNext()) {
-            cells << toText(it.next().captured(2));
+            cells << it.next().captured(2);
         }
         if (!cells.isEmpty()) {
             rows << cells;
         }
+    }
+
+    return rows;
+}
+
+QList<QStringList> tableRows(const QString& html)
+{
+    QList<QStringList> rows;
+
+    for (const QStringList& rawCells : tableRowsRaw(html)) {
+        QStringList cells;
+        cells.reserve(rawCells.size());
+        for (const QString& rawCell : rawCells) {
+            cells << toText(rawCell);
+        }
+        rows << cells;
     }
 
     return rows;

@@ -1,4 +1,41 @@
-/* List iew */
+/* Filter bar */
+QWidget#filterBar {
+    background-color: #111;
+    border-bottom: 1px solid #333;
+}
+QWidget#filterBar QLineEdit,
+QWidget#filterBar QComboBox {
+    background-color: #1d1d1d;
+    border: 1px solid #444;
+    border-radius: 3px;
+    color: #fff;
+    padding: 3px 6px;
+}
+QWidget#filterBar QLineEdit:focus,
+QWidget#filterBar QComboBox:focus {
+    border-color: #0de5e5;
+}
+QWidget#filterBar QComboBox QAbstractItemView {
+    background-color: #1d1d1d;
+    color: #fff;
+    selection-background-color: #013636;
+}
+QWidget#filterBar QCheckBox,
+QWidget#filterBar QToolButton {
+    color: #ccc;
+}
+QWidget#filterBar QToolButton {
+    background: transparent;
+    border: 1px solid #444;
+    border-radius: 3px;
+    padding: 3px 8px;
+}
+QWidget#filterBar QToolButton:hover {
+    border-color: #0de5e5;
+    color: #fff;
+}
+
+/* List view */
 QTreeWidget {
     alternate-background-color: #111;
     background-color: #000;
@@ -17,7 +54,7 @@ QHeaderView::section {
 }
 
 /* Items list */
-QTreeWidget::item::selected {
+QTreeWidget::item:selected {
     background-color: #013636;
 }
 QTreeView::item:selected:hover {
@@ -32,12 +69,14 @@ QStatusBar {
     background-color: #000;
     color: #888;
 }
+QStatusBar QToolButton#sourcesStatusButton,
 QStatusBar QToolButton#versionButton {
     background: transparent;
     border: none;
     color: #888;
     padding: 0 6px;
 }
+QStatusBar QToolButton#sourcesStatusButton:hover,
 QStatusBar QToolButton#versionButton:hover {
     color: #fff;
 }

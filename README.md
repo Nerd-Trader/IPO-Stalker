@@ -22,10 +22,13 @@ Reminder system for upcoming IPOs.  Features automatic built-in scraping mechani
 ## Usage
 
 * Double-click a row to flag it 🚩; flagged IPOs trigger a desktop notification 48 hours, 24 hours and 1 hour before their expected date
-* Right-click a row to open the company website, copy the ticker, or see the record's history (which data source changed what and when)
+* Right-click a row to open the company website, copy the ticker or company name, edit personal notes 📝, or see the record's history (which data source changed what and when)
+* Use the filter bar (<kbd>Ctrl</kbd>+<kbd>F</kbd>) to search by company, ticker, exchange, sector, or notes, or filter by region, status, or flagged IPOs
+* Press <kbd>F5</kbd> / <kbd>Ctrl</kbd>+<kbd>R</kbd> (or click **Refresh**) to refresh all enabled data sources immediately; click the **Sources** indicator in the status bar to inspect per-source health
+* Press <kbd>Ctrl</kbd>+<kbd>,</kbd> (or click **Settings**) to configure the Finnhub API key, toggle data sources, adjust visible history days, or toggle notifications
 * Click column headers to sort
 * <kbd>F1</kbd>, the version number in the bottom right corner or the tray menu show the About dialog; `ipo-stalker --version` prints the version
-* Closing the window hides it into the system tray; quit with <kbd>Ctrl</kbd>+<kbd>Q</kbd> or from the tray menu
+* Closing the window hides it into the system tray; launching IPO Stalker again raises the existing window, and <kbd>Ctrl</kbd>+<kbd>Q</kbd> or the tray menu quits
 
 
 ## Download
@@ -55,7 +58,7 @@ Qt 5.15 is still supported as a fallback when Qt 6 isn't installed.
 
 On Debian/Ubuntu the dependencies can be installed with:
 
-    sudo apt install cmake g++ qt6-base-dev libgl-dev
+    sudo apt install cmake g++ qt6-base-dev libqt6sql6-sqlite libgl-dev
 
 For a debug build (prints scraper activity to the terminal) use `-DCMAKE_BUILD_TYPE=Debug`.
 
