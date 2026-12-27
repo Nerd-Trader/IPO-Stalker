@@ -28,6 +28,7 @@ public:
 
 public slots:
     void showAbout();
+    void showAndRaise();
     void toggleHidden();
     void quitApplication();
 
@@ -47,6 +48,7 @@ private:
     const Ipo* findIpo(int ipoId) const;
     void prepareTable();
     void redrawTable();
+    void saveWindowGeometry();
     void showContextMenu(const QPoint& pos);
     void showIpoHistory(const Ipo* ipo);
     void updateStatusBar();

@@ -1,4 +1,4 @@
-/* List iew */
+/* List view */
 QTreeWidget {
     alternate-background-color: #111;
     background-color: #000;
@@ -17,7 +17,7 @@ QHeaderView::section {
 }
 
 /* Items list */
-QTreeWidget::item::selected {
+QTreeWidget::item:selected {
     background-color: #013636;
 }
 QTreeView::item:selected:hover {

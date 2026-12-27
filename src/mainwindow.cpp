@@ -114,7 +114,32 @@ public:
 QString dateSortKey(const QDateTime& date)
 {
     // Empty dates sort before everything else
-    return date.isValid() ? date.toString("yyyyMMddHHmm") : QString("0");
+    return date.isValid() ? date.toUTC().toString("yyyyMMddHHmm") : QString("0");
+}
+
+bool isSafeExternalUrl(const QUrl& url)
+{
+    if (!url.isValid() || url.isEmpty()) {
+        return false;
+    }
+
+    const QString scheme = url.scheme().toLower();
+    return scheme == "http" || scheme == "https";
+}
+
+// When a source provides only a date (00:00:00), anchor reminders to 09:00 local time
+// instead of midnight so the 1-hour reminder fires on the morning of the IPO.
+QDateTime notificationTargetTime(const QDateTime& expectedDate)
+{
+    if (!expectedDate.isValid()) {
+        return expectedDate;
+    }
+
+    if (expectedDate.time() == QTime(0, 0)) {
+        return QDateTime(expectedDate.date(), QTime(9, 0));
+    }
+
+    return expectedDate;
 }
 
 // The most relevant date of an IPO, used for default ordering
@@ -168,6 +193,10 @@ MainWindow::MainWindow() : QMainWindow(), ui(new Ui::MainWindow)
 
     if (QSystemTrayIcon::isSystemTrayAvailable()) {
         trayMenu = new TrayMenu(this);
+        connect(trayMenu, &TrayMenu::toggleRequested, this, &MainWindow::toggleHidden);
+        connect(trayMenu, &TrayMenu::aboutRequested, this, &MainWindow::showAbout);
+        connect(trayMenu, &TrayMenu::quitRequested, this, &MainWindow::quitApplication);
+
         trayIcon = new QSystemTrayIcon(this);
         trayIcon->setContextMenu(trayMenu);
         trayIcon->setIcon(QIcon(":/images/" PROG_NAME ".svg"));
@@ -179,12 +208,11 @@ MainWindow::MainWindow() : QMainWindow(), ui(new Ui::MainWindow)
                 toggleHidden();
             }
         });
-        connect(trayIcon, &QSystemTrayIcon::messageClicked, this, [this]() {
-            if (!isVisible() || !isActiveWindow()) {
-                toggleHidden();
-            }
-        });
+        connect(trayIcon, &QSystemTrayIcon::messageClicked, this, &MainWindow::showAndRaise);
     }
+
+    // Also persist geometry when quitting via OS/Dock/Cmd+Q
+    connect(qApp, &QCoreApplication::aboutToQuit, this, &MainWindow::saveWindowGeometry);
 
     bindShortcuts();
 
@@ -301,6 +329,7 @@ void MainWindow::checkNotifications()
 
     const QDateTime now = QDateTime::currentDateTime();
     QStringList messages;
+    QList<QPair<int, int>> pendingUpdates;
 
     for (const Ipo& ipo : db->ipos()) {
         if (!ipo.is_important || !ipo.expected_date.isValid() ||
@@ -308,7 +337,8 @@ void MainWindow::checkNotifications()
             continue;
         }
 
-        const qint64 secondsLeft = now.secsTo(ipo.expected_date);
+        const QDateTime targetTime = notificationTargetTime(ipo.expected_date);
+        const qint64 secondsLeft = now.secsTo(targetTime);
         if (secondsLeft < 0) {
             continue;
         }
@@ -333,18 +363,20 @@ void MainWindow::checkNotifications()
         }
         QString message = hoursLeft > 0 ?
             tr("%1 is expected to IPO in about %n hour(s)", "", hoursLeft).arg(name) :
-            tr("%1 is expected to IPO now").arg(name);
+            tr("%1 is expected to IPO today").arg(name);
         if (!ipo.stock_exchange.isEmpty()) {
             message += " " + tr("on %1").arg(ipo.stock_exchange);
         }
         messages << message;
 
-        db->setLastNotification(ipo.id, reached);
+        pendingUpdates.append(qMakePair(ipo.id, reached));
     }
+
+    db->setLastNotifications(pendingUpdates);
 
     if (!messages.isEmpty()) {
         trayIcon->showMessage(
-            tr("Upcoming IPO", "", messages.size()),
+            tr("Upcoming IPO", "", static_cast<int>(messages.size())),
             messages.join("\n"),
             QSystemTrayIcon::Information,
             NOTIFICATION_DURATION * 1000
@@ -356,8 +388,8 @@ QTreeWidgetItem* MainWindow::buildTreeWidgetItem(const Ipo* ipo) const
 {
     QTreeWidgetItem* ipoItem = new IpoTreeWidgetItem();
     const QString dateFormat = QLocale().dateFormat(QLocale::ShortFormat);
-    const QDateTime now = QDateTime::currentDateTime();
-    const QColor pastDateColor = palette().color(QPalette::Disabled, QPalette::Text);
+    const QDate today = QDate::currentDate();
+    const QColor pastDateColor("#777777");
     const bool isWithdrawn = ipo->status == IPO_STATUS_WITHDRAWN || ipo->withdrawn_date.isValid();
 
     ipoItem->setText(UI_TABLE_COLUMN_INDEX_ID, QString::number(ipo->id));
@@ -371,8 +403,8 @@ QTreeWidgetItem* MainWindow::buildTreeWidgetItem(const Ipo* ipo) const
     ipoItem->setText(UI_TABLE_COLUMN_INDEX_REGION, prettyPrintRegion(ipo->region));
     ipoItem->setText(UI_TABLE_COLUMN_INDEX_EXCHANGE, ipo->stock_exchange);
     ipoItem->setText(UI_TABLE_COLUMN_INDEX_SECTOR, ipo->market_sector);
-    ipoItem->setText(UI_TABLE_COLUMN_INDEX_WEBSITE, ipo->company_website.toDisplayString());
-    if (!ipo->company_website.isEmpty()) {
+    if (isSafeExternalUrl(ipo->company_website)) {
+        ipoItem->setText(UI_TABLE_COLUMN_INDEX_WEBSITE, ipo->company_website.toDisplayString());
         QFont font = ipoItem->font(UI_TABLE_COLUMN_INDEX_WEBSITE);
         font.setUnderline(true);
         ipoItem->setFont(UI_TABLE_COLUMN_INDEX_WEBSITE, font);
@@ -396,7 +428,7 @@ QTreeWidgetItem* MainWindow::buildTreeWidgetItem(const Ipo* ipo) const
             }
 
             ipoItem->setText(cell.column, QLocale().toString(cell.date.date(), dateFormat));
-            if (cell.date < now) {
+            if (cell.date.date() < today) {
                 ipoItem->setForeground(cell.column, pastDateColor);
             }
         }
@@ -537,16 +569,24 @@ void MainWindow::prepareTable()
             return;
         }
 
-        if (column == UI_TABLE_COLUMN_INDEX_WEBSITE && !ipo->company_website.isEmpty()) {
+        if (column == UI_TABLE_COLUMN_INDEX_WEBSITE && isSafeExternalUrl(ipo->company_website)) {
             QDesktopServices::openUrl(ipo->company_website);
             return;
         }
 
         db->toggleImportant(id);
 
-        // Update the UI
-        item->setText(UI_TABLE_COLUMN_INDEX_IMPORTANT, ipo->is_important ? UI_IPO_IMPORTANT_STR : "");
-        item->setData(UI_TABLE_COLUMN_INDEX_IMPORTANT, UI_ROLE_SORT_KEY, ipo->is_important ? "1" : "0");
+        // Re-fetch after mutation; redraw if visibility changed (e.g. unflagged old IPO)
+        const Ipo* updated = findIpo(id);
+        if (updated == nullptr || !checkIfThisIpoShouldBeDisplayed(updated)) {
+            redrawTable();
+        } else {
+            item->setText(UI_TABLE_COLUMN_INDEX_IMPORTANT, updated->is_important ? UI_IPO_IMPORTANT_STR : "");
+            item->setData(UI_TABLE_COLUMN_INDEX_IMPORTANT, UI_ROLE_SORT_KEY, updated->is_important ? "1" : "0");
+            if (updated->is_important) {
+                checkNotifications();
+            }
+        }
     });
 
     connect(ui->treeWidget, &QWidget::customContextMenuRequested, this, &MainWindow::showContextMenu);
@@ -576,12 +616,19 @@ void MainWindow::processIpoRecordsRetrievedSlot(const QList<Ipo>& ipos)
     }
 }
 
-void MainWindow::quitApplication()
+void MainWindow::saveWindowGeometry()
 {
     if (isVisible()) {
         windowGeometry = saveGeometry();
     }
-    settings->set("geometry", QString(windowGeometry.toHex()));
+    if (!windowGeometry.isEmpty()) {
+        settings->set("geometry", QString::fromLatin1(windowGeometry.toHex()));
+    }
+}
+
+void MainWindow::quitApplication()
+{
+    saveWindowGeometry();
 
     QApplication::quit();
 }
@@ -673,9 +720,10 @@ void MainWindow::showContextMenu(const QPoint& pos)
     menu.addAction(ipo->is_important ? tr("Unflag") : tr("Flag (notify before IPO)"), this, [this, id]() {
         db->toggleImportant(id);
         redrawTable();
+        checkNotifications();
     });
 
-    if (!ipo->company_website.isEmpty()) {
+    if (isSafeExternalUrl(ipo->company_website)) {
         const QUrl website = ipo->company_website;
         menu.addAction(tr("Open company website"), this, [website]() {
             QDesktopServices::openUrl(website);
@@ -732,23 +780,17 @@ void MainWindow::showIpoHistory(const Ipo* ipo)
     dialog->show();
 }
 
-void MainWindow::toggleHidden()
+void MainWindow::showAndRaise()
 {
     if (isVisible()) {
-        if (isActiveWindow()) {
-            QTimer::singleShot(0, this, [this]() {
-                hide();
-            });
-        } else {
-            if (isMinimized()) {
-                setWindowState(
-                    (windowState() & ~Qt::WindowMinimized) | Qt::WindowActive
-                );
-            }
-
-            raise();
-            activateWindow();
+        if (isMinimized()) {
+            setWindowState(
+                (windowState() & ~Qt::WindowMinimized) | Qt::WindowActive
+            );
         }
+
+        raise();
+        activateWindow();
     } else {
         QTimer::singleShot(0, this, [this]() {
             ensurePolished();
@@ -757,6 +799,17 @@ void MainWindow::toggleHidden()
             raise();
             activateWindow();
         });
+    }
+}
+
+void MainWindow::toggleHidden()
+{
+    if (isVisible() && isActiveWindow()) {
+        QTimer::singleShot(0, this, [this]() {
+            hide();
+        });
+    } else {
+        showAndRaise();
     }
 }
 

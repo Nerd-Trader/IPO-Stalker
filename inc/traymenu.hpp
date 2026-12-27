@@ -2,6 +2,8 @@
 
 #include <QMenu>
 
+class QAction;
+
 class TrayMenu : public QMenu
 {
     Q_OBJECT
@@ -9,6 +11,11 @@ class TrayMenu : public QMenu
 public:
     explicit TrayMenu(QWidget *parent = nullptr);
     ~TrayMenu();
+
+signals:
+    void toggleRequested();
+    void aboutRequested();
+    void quitRequested();
 
 private:
     QAction *toggleAction;
