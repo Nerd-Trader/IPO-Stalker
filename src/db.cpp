@@ -9,8 +9,9 @@
 #include "common.hpp"
 #include "db.hpp"
 
-#define DB_TYPE       "QSQLITE"
-#define DB_TABLE_NAME "initial_offerings"
+#define DB_TYPE          "QSQLITE"
+#define DB_TABLE_NAME    "initial_offerings"
+#define DB_MAX_LOG_LINES 200
 
 // These values must to be unique and never changed
 #define DB_IPO_STATUS_FILED_STR     "fld"
@@ -93,6 +94,69 @@ int statusRank(const IpoStatus status)
 QVariant strToDb(const QString& str)
 {
     return str.isEmpty() ? QVariant() : QVariant(str);
+}
+
+// Primary exchange feeds take precedence over third-party aggregators and derived scrapers
+int sourcePriority(const QString& dataSourceName)
+{
+    if (dataSourceName == "nasdaq.com" ||
+        dataSourceName == "asx.com.au" ||
+        dataSourceName == "jpx.co.jp" ||
+        dataSourceName == "euronext.com" ||
+        dataSourceName == "nseindia.com") {
+        return 3;
+    }
+    if (dataSourceName == "otcbb.swingtradebot.com") {
+        return 1;
+    }
+
+    return 2;
+}
+
+// Allow overwriting an already-populated field only if this source is strictly more
+// authoritative than all existing sources, or is the primary owner updating itself.
+// This prevents multiple sources with slightly different values from ping-ponging.
+bool canOverwriteExistingFields(const Ipo* existing, const QString& dataSourceName)
+{
+    if (existing->sources.isEmpty()) {
+        return true;
+    }
+
+    const int incomingPriority = sourcePriority(dataSourceName);
+    int maxExistingPriority = 0;
+    QString primaryOwner;
+
+    for (const QString& src : existing->sources) {
+        const int prio = sourcePriority(src);
+        if (prio > maxExistingPriority) {
+            maxExistingPriority = prio;
+            primaryOwner = src;
+        }
+    }
+
+    if (incomingPriority > maxExistingPriority) {
+        return true;
+    }
+
+    return incomingPriority == maxExistingPriority && dataSourceName == primaryOwner;
+}
+
+QDate referenceDate(const Ipo* ipo)
+{
+    if (ipo->priced_date.isValid()) {
+        return ipo->priced_date.date();
+    }
+    if (ipo->expected_date.isValid()) {
+        return ipo->expected_date.date();
+    }
+    if (ipo->withdrawn_date.isValid()) {
+        return ipo->withdrawn_date.date();
+    }
+    if (ipo->filed_date.isValid()) {
+        return ipo->filed_date.date();
+    }
+
+    return QDate();
 }
 
 }
@@ -345,6 +409,22 @@ QString Db::normalizeCompanyName(const QString& companyName)
     return words.join(' ');
 }
 
+QString Db::sanitizeTicker(const QString& ticker)
+{
+    const QString cleaned = ticker.trimmed();
+    if (cleaned.isEmpty()) {
+        return QString();
+    }
+
+    const QString upper = cleaned.toUpper();
+    if (upper == "N/A" || upper == "TBA" || upper == "TBD" ||
+        upper == "NONE" || upper == "-" || upper == "--") {
+        return QString();
+    }
+
+    return cleaned;
+}
+
 bool Db::checkIfSameIpo(const Ipo* ipo1, const Ipo* ipo2)
 {
     // Regions must not contradict each other
@@ -352,10 +432,16 @@ bool Db::checkIfSameIpo(const Ipo* ipo1, const Ipo* ipo2)
         return false;
     }
 
-    // Same ticker within the same region
-    if (!ipo1->ticker.isEmpty() && ipo1->region == ipo2->region &&
-        ipo1->ticker.compare(ipo2->ticker, Qt::CaseInsensitive) == 0) {
-        return true;
+    // Same non-placeholder ticker within the same known region (and not from unrelated years)
+    const QString ticker1 = sanitizeTicker(ipo1->ticker);
+    const QString ticker2 = sanitizeTicker(ipo2->ticker);
+    if (!ticker1.isEmpty() && ipo1->region != IPO_REGION_UNKNOWN && ipo1->region == ipo2->region &&
+        ticker1.compare(ticker2, Qt::CaseInsensitive) == 0) {
+        const QDate d1 = referenceDate(ipo1);
+        const QDate d2 = referenceDate(ipo2);
+        if (!d1.isValid() || !d2.isValid() || qAbs(d1.daysTo(d2)) <= 365) {
+            return true;
+        }
     }
 
     const QString name1 = normalizeCompanyName(ipo1->company_name);
@@ -366,9 +452,11 @@ bool Db::checkIfSameIpo(const Ipo* ipo1, const Ipo* ipo2)
 bool Db::mergeIpo(Ipo* i, const Ipo* retrievedIpo, const QString& dataSourceName)
 {
     bool somethingNew = false;
+    const bool allowOverwrite = canOverwriteExistingFields(i, dataSourceName);
 
-    // Dates (only ever overwrite with valid values, data sources often know only one of them)
-    if (retrievedIpo->filed_date.isValid() && retrievedIpo->filed_date != i->filed_date) {
+    // Dates (only fill missing dates, or overwrite when this source is authoritative)
+    if (retrievedIpo->filed_date.isValid() && retrievedIpo->filed_date != i->filed_date &&
+        (!i->filed_date.isValid() || allowOverwrite)) {
         somethingNew = true;
         writeIntoLog(i, QString("Updated filed_date from “%1” to “%2” using data source %3").arg(
             i->filed_date.toString(Qt::ISODate),
@@ -377,7 +465,11 @@ bool Db::mergeIpo(Ipo* i, const Ipo* retrievedIpo, const QString& dataSourceName
         ));
         i->filed_date = retrievedIpo->filed_date;
     }
-    if (retrievedIpo->expected_date.isValid() && retrievedIpo->expected_date != i->expected_date) {
+    if (retrievedIpo->expected_date.isValid() && retrievedIpo->expected_date != i->expected_date &&
+        (!i->expected_date.isValid() || allowOverwrite)) {
+        const bool meaningfulShift = !i->expected_date.isValid() ||
+            retrievedIpo->expected_date.date() != i->expected_date.date() ||
+            qAbs(i->expected_date.secsTo(retrievedIpo->expected_date)) >= 3600;
         somethingNew = true;
         writeIntoLog(i, QString("Updated expected_date from “%1” to “%2” using data source %3").arg(
             i->expected_date.toString(Qt::ISODate),
@@ -386,18 +478,28 @@ bool Db::mergeIpo(Ipo* i, const Ipo* retrievedIpo, const QString& dataSourceName
         ));
         i->expected_date = retrievedIpo->expected_date;
         // A new expected date means a previous notification is no longer relevant
-        i->last_notification = 0;
+        if (meaningfulShift) {
+            i->last_notification = 0;
+        }
     }
-    if (retrievedIpo->priced_date.isValid() && retrievedIpo->priced_date != i->priced_date) {
-        somethingNew = true;
-        writeIntoLog(i, QString("Updated priced_date from “%1” to “%2” using data source %3").arg(
-            i->priced_date.toString(Qt::ISODate),
-            retrievedIpo->priced_date.toString(Qt::ISODate),
-            dataSourceName
-        ));
-        i->priced_date = retrievedIpo->priced_date;
+    if (retrievedIpo->priced_date.isValid() && retrievedIpo->priced_date != i->priced_date &&
+        (!i->priced_date.isValid() || allowOverwrite)) {
+        // Derived "days since IPO" scrapers can drift by 1 day across midnight boundaries
+        const bool minorDerivedDrift = i->priced_date.isValid() &&
+            sourcePriority(dataSourceName) <= 1 &&
+            qAbs(i->priced_date.date().daysTo(retrievedIpo->priced_date.date())) <= 1;
+        if (!minorDerivedDrift) {
+            somethingNew = true;
+            writeIntoLog(i, QString("Updated priced_date from “%1” to “%2” using data source %3").arg(
+                i->priced_date.toString(Qt::ISODate),
+                retrievedIpo->priced_date.toString(Qt::ISODate),
+                dataSourceName
+            ));
+            i->priced_date = retrievedIpo->priced_date;
+        }
     }
-    if (retrievedIpo->withdrawn_date.isValid() && retrievedIpo->withdrawn_date != i->withdrawn_date) {
+    if (retrievedIpo->withdrawn_date.isValid() && retrievedIpo->withdrawn_date != i->withdrawn_date &&
+        (!i->withdrawn_date.isValid() || allowOverwrite)) {
         somethingNew = true;
         writeIntoLog(i, QString("Updated withdrawn_date from “%1” to “%2” using data source %3").arg(
             i->withdrawn_date.toString(Qt::ISODate),
@@ -442,16 +544,19 @@ bool Db::mergeIpo(Ipo* i, const Ipo* retrievedIpo, const QString& dataSourceName
         }
     }
 
-    if (!retrievedIpo->ticker.isEmpty() && retrievedIpo->ticker != i->ticker) {
+    const QString incomingTicker = sanitizeTicker(retrievedIpo->ticker);
+    if (!incomingTicker.isEmpty() && incomingTicker != i->ticker &&
+        (i->ticker.isEmpty() || allowOverwrite)) {
         somethingNew = true;
         writeIntoLog(i, QString("Updated ticker from “%1” to “%2” using data source %3").arg(
             i->ticker,
-            retrievedIpo->ticker,
+            incomingTicker,
             dataSourceName
         ));
-        i->ticker = retrievedIpo->ticker;
+        i->ticker = incomingTicker;
     }
-    if (!retrievedIpo->stock_exchange.isEmpty() && retrievedIpo->stock_exchange != i->stock_exchange) {
+    if (!retrievedIpo->stock_exchange.isEmpty() && retrievedIpo->stock_exchange != i->stock_exchange &&
+        (i->stock_exchange.isEmpty() || allowOverwrite)) {
         somethingNew = true;
         writeIntoLog(i, QString("Updated stock_exchange from “%1” to “%2” using data source %3").arg(
             i->stock_exchange,
@@ -460,7 +565,8 @@ bool Db::mergeIpo(Ipo* i, const Ipo* retrievedIpo, const QString& dataSourceName
         ));
         i->stock_exchange = retrievedIpo->stock_exchange;
     }
-    if (!retrievedIpo->market_sector.isEmpty() && retrievedIpo->market_sector != i->market_sector) {
+    if (!retrievedIpo->market_sector.isEmpty() && retrievedIpo->market_sector != i->market_sector &&
+        (i->market_sector.isEmpty() || allowOverwrite)) {
         somethingNew = true;
         writeIntoLog(i, QString("Updated market_sector from “%1” to “%2” using data source %3").arg(
             i->market_sector,
@@ -469,7 +575,8 @@ bool Db::mergeIpo(Ipo* i, const Ipo* retrievedIpo, const QString& dataSourceName
         ));
         i->market_sector = retrievedIpo->market_sector;
     }
-    if (!retrievedIpo->company_website.isEmpty() && retrievedIpo->company_website != i->company_website) {
+    if (!retrievedIpo->company_website.isEmpty() && retrievedIpo->company_website != i->company_website &&
+        (i->company_website.isEmpty() || allowOverwrite)) {
         somethingNew = true;
         writeIntoLog(i, QString("Updated company_website from “%1” to “%2” using data source %3").arg(
             i->company_website.toString(),
@@ -478,7 +585,8 @@ bool Db::mergeIpo(Ipo* i, const Ipo* retrievedIpo, const QString& dataSourceName
         ));
         i->company_website = retrievedIpo->company_website;
     }
-    if (retrievedIpo->region != IPO_REGION_UNKNOWN && retrievedIpo->region != i->region) {
+    if (retrievedIpo->region != IPO_REGION_UNKNOWN && retrievedIpo->region != i->region &&
+        (i->region == IPO_REGION_UNKNOWN || allowOverwrite)) {
         somethingNew = true;
         writeIntoLog(i, QString("Updated region from “%1” to “%2” using data source %3").arg(
             ipoRegionToDbIpoRegionStr(i->region),
@@ -499,7 +607,13 @@ bool Db::mergeIpo(Ipo* i, const Ipo* retrievedIpo, const QString& dataSourceName
 
 void Db::processNewlyObtainedData(const QList<Ipo>* retrievedIpos, const QString* dataSourceName)
 {
+    if (retrievedIpos == nullptr || retrievedIpos->isEmpty() || dataSourceName == nullptr) {
+        return;
+    }
+
     QList<Ipo> changedIpos;
+    QSqlDatabase sqlDb = QSqlDatabase::database(connectionName);
+    const bool inTransaction = sqlDb.isOpen() && sqlDb.transaction();
 
     for (const Ipo& retrievedIpo : *retrievedIpos) {
         if (retrievedIpo.company_name.trimmed().isEmpty()) {
@@ -524,6 +638,7 @@ void Db::processNewlyObtainedData(const QList<Ipo>* retrievedIpos, const QString
             // Insert new record
             Ipo newIpo = retrievedIpo;
             newIpo.id = 0;
+            newIpo.ticker = sanitizeTicker(newIpo.ticker);
             newIpo.sources = QStringList() << *dataSourceName;
             writeIntoLog(&newIpo, QString("Created using data obtained from data source %1").arg(*dataSourceName));
 
@@ -533,6 +648,13 @@ void Db::processNewlyObtainedData(const QList<Ipo>* retrievedIpos, const QString
                 allIpos.append(newIpo);
                 changedIpos.append(newIpo);
             }
+        }
+    }
+
+    if (inTransaction) {
+        if (!sqlDb.commit()) {
+            qWarning().noquote() << "Error: failed to commit database transaction:" << sqlDb.lastError().text();
+            sqlDb.rollback();
         }
     }
 
@@ -634,6 +756,38 @@ void Db::setLastNotification(int ipoId, int hoursLeft)
     }
 }
 
+void Db::setLastNotifications(const QList<QPair<int, int>>& updates)
+{
+    if (updates.isEmpty()) {
+        return;
+    }
+
+    QSqlDatabase sqlDb = QSqlDatabase::database(connectionName);
+    const bool inTransaction = sqlDb.isOpen() && sqlDb.transaction();
+
+    for (const QPair<int, int>& update : updates) {
+        setLastNotification(update.first, update.second);
+    }
+
+    if (inTransaction) {
+        if (!sqlDb.commit()) {
+            qWarning().noquote() << "Error: failed to commit database transaction:" << sqlDb.lastError().text();
+            sqlDb.rollback();
+        }
+    }
+}
+
+void Db::setNotes(int ipoId, const QString& notes)
+{
+    for (Ipo& ipo : allIpos) {
+        if (ipo.id == ipoId) {
+            ipo.notes = notes;
+            updateRecord(&ipo);
+            break;
+        }
+    }
+}
+
 void Db::toggleImportant(int ipoId)
 {
     for (Ipo& ipo : allIpos) {
@@ -718,4 +872,11 @@ void Db::writeIntoLog(Ipo* ipo, const QString message)
         QDateTime::currentDateTime().toString(Qt::ISODate),
         message
     );
+
+    // Keep log history bounded so long-lived records don't bloat SQLite rows
+    QStringList lines = ipo->log.split('\n', Qt::SkipEmptyParts);
+    if (lines.size() > DB_MAX_LOG_LINES) {
+        lines = lines.mid(lines.size() - DB_MAX_LOG_LINES);
+        ipo->log = lines.join('\n') + '\n';
+    }
 }
