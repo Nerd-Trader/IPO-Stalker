@@ -8,6 +8,7 @@
 #include <QUrlQuery>
 
 #include "data-sources/euronext.hpp"
+#include "db.hpp"
 #include "html.hpp"
 #include "ipo.hpp"
 
@@ -43,7 +44,7 @@ QList<Ipo> DataSourceEuronext::parsePage(const QString& html, const QDate& today
 
         Ipo ipo;
         ipo.company_name = cells[1];
-        ipo.ticker = cells[2];
+        ipo.ticker = Db::sanitizeTicker(cells[2]);
         if (date > today) {
             ipo.status = IPO_STATUS_EXPECTED;
             ipo.expected_date = QDateTime(date, QTime(0, 0));

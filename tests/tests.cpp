@@ -168,7 +168,7 @@ static void testAsx()
     CHECK_EQ(ipos[0].company_name, QString("Capability X Limited"));
     CHECK_EQ(ipos[0].ticker, QString("CX8"));
     CHECK_EQ(ipos[0].expected_date.date(), QDate(2026, 11, 12));
-    CHECK_EQ(ipos[0].company_website, QUrl("https://capabilityx.com.au"));
+    CHECK_EQ(ipos[0].company_website, QUrl("http://capabilityx.com.au"));
     CHECK_EQ(ipos[0].market_sector, QString("Mining exploration (uranium)"));
     CHECK_EQ(ipos[0].region, IPO_REGION_OC_AUSTRALIA);
     CHECK_EQ(ipos[1].company_name, QString("Super Minerals Ltd."));

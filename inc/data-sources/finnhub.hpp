@@ -11,6 +11,8 @@ public:
 
     void queryData() final;
 
+    static QList<Ipo> parseCalendar(const QByteArray& json);
+
 private:
     QString getCurrentDate(int monthDiff);
     void parseReply(int status, const QByteArray& body);

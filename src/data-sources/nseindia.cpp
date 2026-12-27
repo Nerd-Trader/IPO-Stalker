@@ -15,6 +15,7 @@
 #include <QUrlQuery>
 
 #include "data-sources/nseindia.hpp"
+#include "db.hpp"
 #include "ipo.hpp"
 
 #define DATA_SOURCE_NSEINDIA_SOURCE_NAME   "nseindia.com"
@@ -75,13 +76,18 @@ QList<Ipo> DataSourceNseIndia::parseIssues(const QByteArray& json, bool pastIssu
             continue;
         }
 
-        ipo.ticker = ipoObj["symbol"].toString().trimmed();
+        ipo.ticker = Db::sanitizeTicker(ipoObj["symbol"].toString());
         ipo.region = IPO_REGION_SA_INDIA;
 
-        const QString series = (ipoObj["series"].toString() + ipoObj["securityType"].toString()).toUpper();
+        const QString series = (ipoObj["series"].toString() + " " + ipoObj["securityType"].toString()).toUpper();
+        if (series.contains("DEBT") || series.contains("NCD") || series.contains("OFS") ||
+            series.contains("INVIT") || series.contains("REIT") || series.contains("BOND")) {
+            continue;
+        }
         ipo.stock_exchange = series.contains("SME") ? "NSE Emerge" : "NSE";
 
         // Book-building closes (and the issue gets priced) at the end of the subscription period
+        const QDate startDate = parseDate(pastIssues ? ipoObj["ipoStartDate"].toString() : ipoObj["issueStartDate"].toString());
         const QDate closeDate = parseDate(pastIssues ? ipoObj["ipoEndDate"].toString() : ipoObj["issueEndDate"].toString());
         const QDate listingDate = parseDate(ipoObj["listingDate"].toString());
 
@@ -91,6 +97,11 @@ QList<Ipo> DataSourceNseIndia::parseIssues(const QByteArray& json, bool pastIssu
         } else if (closeDate.isValid()) {
             ipo.status = IPO_STATUS_EXPECTED;
             ipo.expected_date = QDateTime(closeDate, QTime(0, 0));
+        } else if (!pastIssues && startDate.isValid()) {
+            ipo.status = IPO_STATUS_FILED;
+            ipo.filed_date = QDateTime(startDate, QTime(0, 0));
+        } else if (!pastIssues && !ipo.ticker.isEmpty()) {
+            ipo.status = IPO_STATUS_FILED;
         } else {
             continue;
         }

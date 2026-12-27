@@ -10,6 +10,7 @@ public:
 
     QString get(QString key);
     void set(QString key, QString value);
+    void sync();
 
     QString filePath();
 

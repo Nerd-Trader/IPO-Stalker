@@ -8,8 +8,10 @@
 #include <QDate>
 #include <QDateTime>
 #include <QRegularExpression>
+#include <QTimeZone>
 
 #include "data-sources/asx.hpp"
+#include "db.hpp"
 #include "html.hpp"
 #include "ipo.hpp"
 
@@ -54,6 +56,44 @@ QDate DataSourceAsx::parseDate(const QString& str)
     return QDate(m.captured(3).toInt(), month, m.captured(1).toInt());
 }
 
+QDateTime DataSourceAsx::parseDateTime(const QString& str)
+{
+    const QDate date = parseDate(str);
+    if (!date.isValid()) {
+        return QDateTime();
+    }
+
+    // e.g. "Thursday 12 November 2026 12.00pm AEDT" or "11:30 am AEST"
+    static const QRegularExpression timeRe(
+        "\\b(\\d{1,2})[.:](\\d{2})\\s*(am|pm)\\b(?:\\s*(AEDT|AEST))?",
+        QRegularExpression::CaseInsensitiveOption
+    );
+    const QRegularExpressionMatch tm = timeRe.match(str);
+    if (!tm.hasMatch()) {
+        return QDateTime(date, QTime(0, 0));
+    }
+
+    int hour = tm.captured(1).toInt();
+    const int minute = tm.captured(2).toInt();
+    const bool isPm = tm.captured(3).compare("pm", Qt::CaseInsensitive) == 0;
+    if (hour >= 1 && hour <= 12 && minute >= 0 && minute <= 59) {
+        hour = (hour % 12) + (isPm ? 12 : 0);
+        const QTime time(hour, minute);
+        const QString tzStr = tm.captured(4).toUpper();
+        if (tzStr == "AEDT" || tzStr == "AEST") {
+            const int offsetSecs = (tzStr == "AEDT") ? (11 * 3600) : (10 * 3600);
+#if QT_VERSION >= QT_VERSION_CHECK(6, 5, 0)
+            return QDateTime(date, time, QTimeZone::fromSecondsAheadOfUtc(offsetSecs));
+#else
+            return QDateTime(date, time, QTimeZone(offsetSecs));
+#endif
+        }
+        return QDateTime(date, time);
+    }
+
+    return QDateTime(date, QTime(0, 0));
+}
+
 QList<Ipo> DataSourceAsx::parsePage(const QString& html)
 {
     static const QRegularExpression headingRe("<h[2-4]\\b[^>]*>(.*?)</h[2-4]\\s*>",
@@ -61,7 +101,10 @@ QList<Ipo> DataSourceAsx::parsePage(const QString& html)
     static const QRegularExpression nameRe(
         "^(.*?)\\s+[-–]\\s+(?:Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday|Withdrawn|Postponed|TBA|To be advised|\\d)",
         QRegularExpression::CaseInsensitiveOption);
-    static const QRegularExpression domainRe("\\b((?:[a-z0-9-]+\\.)+[a-z]{2,})\\b", QRegularExpression::CaseInsensitiveOption);
+    static const QRegularExpression emailRe("\\S+@\\S+");
+    static const QRegularExpression domainRe(
+        "\\b((?:www\\.)?[a-z0-9-]+\\.(?:com|net|org|io|co|ai|gov|edu|info|biz|au|nz|uk)(?:\\.[a-z]{2,})?)\\b",
+        QRegularExpression::CaseInsensitiveOption);
 
     QList<Ipo> ipos;
 
@@ -79,20 +122,22 @@ QList<Ipo> DataSourceAsx::parsePage(const QString& html)
         const int sectionEnd = (i + 1 < headings.size()) ? headings[i + 1].capturedStart() : html.size();
         const QString section = html.mid(sectionStart, sectionEnd - sectionStart);
 
-        QString listingDate, securityCode, contactDetails, principalActivities;
-        for (const QStringList& cells : Html::tableRows(section)) {
-            if (cells.size() < 2) {
+        QString listingDate, securityCode, contactDetails, contactDetailsHtml, principalActivities;
+        for (const QStringList& rawCells : Html::tableRowsRaw(section)) {
+            if (rawCells.size() < 2) {
                 continue;
             }
-            const QString label = cells[0].toLower();
+            const QString label = Html::toText(rawCells[0]).toLower();
+            const QString value = Html::toText(rawCells[1]);
             if (label.startsWith("listing date")) {
-                listingDate = cells[1];
+                listingDate = value;
             } else if (label.startsWith("security code") || label.startsWith("asx code")) {
-                securityCode = cells[1];
+                securityCode = value;
             } else if (label.startsWith("contact details")) {
-                contactDetails = cells[1];
+                contactDetailsHtml = rawCells[1];
+                contactDetails = value;
             } else if (label.startsWith("principal activities")) {
-                principalActivities = cells[1];
+                principalActivities = value;
             }
         }
 
@@ -109,25 +154,32 @@ QList<Ipo> DataSourceAsx::parsePage(const QString& html)
         if (ipo.company_name.isEmpty()) {
             continue;
         }
-        ipo.ticker = securityCode.remove('*').trimmed();
+        ipo.ticker = Db::sanitizeTicker(securityCode.remove('*'));
         ipo.region = IPO_REGION_OC_AUSTRALIA;
         ipo.stock_exchange = "ASX";
         if (principalActivities.size() <= 64) {
             ipo.market_sector = principalActivities;
         }
         {
-            const QRegularExpressionMatch domainMatch = domainRe.match(contactDetails);
-            if (domainMatch.hasMatch()) {
-                ipo.company_website = QUrl("https://" + domainMatch.captured(1).toLower());
+            const QString href = Html::firstHttpHref(contactDetailsHtml);
+            if (!href.isEmpty()) {
+                ipo.company_website = QUrl(href);
+            } else {
+                QString contactWithoutEmails = contactDetails;
+                contactWithoutEmails.remove(emailRe);
+                const QRegularExpressionMatch domainMatch = domainRe.match(contactWithoutEmails);
+                if (domainMatch.hasMatch()) {
+                    ipo.company_website = QUrl("https://" + domainMatch.captured(1).toLower());
+                }
             }
         }
 
-        const QDate date = parseDate(listingDate);
+        const QDateTime dateTime = parseDateTime(listingDate);
         if (listingDate.contains("withdrawn", Qt::CaseInsensitive)) {
             ipo.status = IPO_STATUS_WITHDRAWN;
-        } else if (date.isValid()) {
+        } else if (dateTime.isValid()) {
             ipo.status = IPO_STATUS_EXPECTED;
-            ipo.expected_date = QDateTime(date, QTime(0, 0));
+            ipo.expected_date = dateTime;
         } else {
             // Formal application made, listing date not known yet
             ipo.status = IPO_STATUS_FILED;

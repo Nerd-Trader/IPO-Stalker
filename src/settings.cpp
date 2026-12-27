@@ -28,6 +28,11 @@ void Settings::set(QString key, QString value)
     settings->sync();
 }
 
+void Settings::sync()
+{
+    settings->sync();
+}
+
 QString Settings::filePath()
 {
     return settings->fileName();

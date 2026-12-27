@@ -11,5 +11,6 @@ public:
     void queryData() final;
 
     static QDate parseDate(const QString& str);
+    static QDateTime parseDateTime(const QString& str);
     static QList<Ipo> parsePage(const QString& html);
 };
