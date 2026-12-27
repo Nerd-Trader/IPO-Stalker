@@ -11,6 +11,8 @@
 #include "settings.hpp"
 #include "traymenu.hpp"
 
+class QToolButton;
+
 namespace Ui {
     class MainWindow;
 }
@@ -27,8 +29,10 @@ public:
     static const char* prettyPrintRegion(const IpoRegion ipoRegion);
 
 public slots:
+    void refreshSources();
     void showAbout();
     void showAndRaise();
+    void showSourcesStatus();
     void toggleHidden();
     void quitApplication();
 
@@ -51,6 +55,7 @@ private:
     void saveWindowGeometry();
     void showContextMenu(const QPoint& pos);
     void showIpoHistory(const Ipo* ipo);
+    void updateSourcesStatusButton();
     void updateStatusBar();
 
     Db* db;
@@ -58,6 +63,7 @@ private:
     Settings* settings;
     QSystemTrayIcon* trayIcon = nullptr;
     TrayMenu* trayMenu = nullptr;
+    QToolButton* sourcesStatusButton = nullptr;
     Ui::MainWindow* ui;
     QTimer* notificationTimer;
     QTimer* refreshTimer;

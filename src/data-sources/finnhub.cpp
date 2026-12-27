@@ -47,6 +47,7 @@ void DataSourceFinnhub::queryData()
     settings->sync();
     const QString finnhubApiKey = settings->get("Secrets/finnhubApiKey").trimmed();
     if (finnhubApiKey.isEmpty()) {
+        reportNotice(tr("API key not configured"));
 #ifdef DEBUG
         qDebug().noquote() << "No API key found for" << *getName();
 #endif

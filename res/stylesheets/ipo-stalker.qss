@@ -32,12 +32,14 @@ QStatusBar {
     background-color: #000;
     color: #888;
 }
+QStatusBar QToolButton#sourcesStatusButton,
 QStatusBar QToolButton#versionButton {
     background: transparent;
     border: none;
     color: #888;
     padding: 0 6px;
 }
+QStatusBar QToolButton#sourcesStatusButton:hover,
 QStatusBar QToolButton#versionButton:hover {
     color: #fff;
 }

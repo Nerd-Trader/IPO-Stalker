@@ -11,6 +11,7 @@
 #include "scraper.hpp"
 
 #define SCRAPER_INITIAL_RUN_TIME_FRAME 30 // Seconds
+#define SCRAPER_MANUAL_REFRESH_STEP_MS 300
 
 Scraper::Scraper(Db* db, QObject* parent) : QObject(parent), db(db)
 {
@@ -34,6 +35,7 @@ Scraper::Scraper(Db* db, QObject* parent) : QObject(parent), db(db)
 
             this->db->processNewlyObtainedData(&ipos, dataSource->getName());
         });
+        connect(dataSource, &DataSource::statusChangedSignal, this, &Scraper::sourceStatusChangedSignal);
     }
 }
 
@@ -50,4 +52,35 @@ void Scraper::start()
     for (DataSource* dataSource : dataSources) {
         QTimer::singleShot(i++ * timePeriod, dataSource, &DataSource::start);
     }
+}
+
+void Scraper::refreshAll()
+{
+    int i = 0;
+    for (DataSource* dataSource : dataSources) {
+        if (!dataSource->isEnabled()) {
+            continue;
+        }
+        QTimer::singleShot(i++ * SCRAPER_MANUAL_REFRESH_STEP_MS, dataSource, &DataSource::refreshNow);
+    }
+}
+
+void Scraper::setSourceEnabled(const QString& name, bool enabled)
+{
+    for (DataSource* dataSource : dataSources) {
+        if (*dataSource->getName() == name) {
+            dataSource->setEnabled(enabled);
+            break;
+        }
+    }
+}
+
+QList<DataSource::HealthStatus> Scraper::sourcesStatus() const
+{
+    QList<DataSource::HealthStatus> result;
+    result.reserve(dataSources.size());
+    for (const DataSource* dataSource : dataSources) {
+        result.append(dataSource->healthStatus());
+    }
+    return result;
 }

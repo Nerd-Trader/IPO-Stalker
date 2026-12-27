@@ -10,12 +10,15 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QHeaderView>
+#include <QHBoxLayout>
 #include <QLocale>
 #include <QMessageBox>
 #include <QMenu>
 #include <QPlainTextEdit>
+#include <QPushButton>
 #include <QScrollBar>
 #include <QStatusBar>
+#include <QTableWidget>
 #include <QTimer>
 #include <QToolButton>
 #include <QVBoxLayout>
@@ -174,6 +177,7 @@ MainWindow::MainWindow() : QMainWindow(), ui(new Ui::MainWindow)
     }
 
     scraper = new Scraper(db, this);
+    connect(scraper, &Scraper::sourceStatusChangedSignal, this, &MainWindow::updateSourcesStatusButton);
 
     ui->setupUi(this);
 
@@ -194,6 +198,8 @@ MainWindow::MainWindow() : QMainWindow(), ui(new Ui::MainWindow)
     if (QSystemTrayIcon::isSystemTrayAvailable()) {
         trayMenu = new TrayMenu(this);
         connect(trayMenu, &TrayMenu::toggleRequested, this, &MainWindow::toggleHidden);
+        connect(trayMenu, &TrayMenu::refreshRequested, this, &MainWindow::refreshSources);
+        connect(trayMenu, &TrayMenu::sourcesStatusRequested, this, &MainWindow::showSourcesStatus);
         connect(trayMenu, &TrayMenu::aboutRequested, this, &MainWindow::showAbout);
         connect(trayMenu, &TrayMenu::quitRequested, this, &MainWindow::quitApplication);
 
@@ -216,8 +222,16 @@ MainWindow::MainWindow() : QMainWindow(), ui(new Ui::MainWindow)
 
     bindShortcuts();
 
-    // Version in the bottom right corner
+    // Data sources status and version in the bottom right corner
     {
+        sourcesStatusButton = new QToolButton(this);
+        sourcesStatusButton->setObjectName("sourcesStatusButton");
+        sourcesStatusButton->setAutoRaise(true);
+        sourcesStatusButton->setCursor(Qt::PointingHandCursor);
+        connect(sourcesStatusButton, &QToolButton::clicked, this, &MainWindow::showSourcesStatus);
+        statusBar()->addPermanentWidget(sourcesStatusButton);
+        updateSourcesStatusButton();
+
         QToolButton* versionButton = new QToolButton(this);
         versionButton->setObjectName("versionButton");
         versionButton->setText("v" PROG_VERSION);
@@ -306,6 +320,18 @@ void MainWindow::bindShortcuts()
     }
     addAction(aboutAction);
     connect(aboutAction, &QAction::triggered, this, &MainWindow::showAbout);
+
+    // Refresh all data sources (F5 / Ctrl+R / Cmd+R)
+    QAction* refreshAction = new QAction(this);
+    {
+        QList<QKeySequence> shortcuts = QKeySequence::keyBindings(QKeySequence::Refresh);
+        if (!shortcuts.contains(QKeySequence(Qt::Key_F5))) {
+            shortcuts.append(QKeySequence(Qt::Key_F5));
+        }
+        refreshAction->setShortcuts(shortcuts);
+    }
+    addAction(refreshAction);
+    connect(refreshAction, &QAction::triggered, this, &MainWindow::refreshSources);
 
     // Hide the window (Escape)
     QAction* hideAction = new QAction(this);
@@ -778,6 +804,138 @@ void MainWindow::showIpoHistory(const Ipo* ipo)
     layout->addWidget(buttons);
 
     dialog->show();
+}
+
+void MainWindow::refreshSources()
+{
+    scraper->refreshAll();
+}
+
+void MainWindow::showSourcesStatus()
+{
+    showAndRaise();
+
+    QDialog* dialog = new QDialog(this);
+    dialog->setAttribute(Qt::WA_DeleteOnClose);
+    dialog->setWindowTitle(tr("Data Sources"));
+    dialog->resize(720, 320);
+
+    QVBoxLayout* layout = new QVBoxLayout(dialog);
+
+    QTableWidget* table = new QTableWidget(dialog);
+    table->setColumnCount(5);
+    table->setHorizontalHeaderLabels({
+        tr("Source"),
+        tr("Status"),
+        tr("Last Updated"),
+        tr("Records"),
+        tr("Details"),
+    });
+    table->setEditTriggers(QAbstractItemView::NoEditTriggers);
+    table->setSelectionBehavior(QAbstractItemView::SelectRows);
+    table->setSelectionMode(QAbstractItemView::SingleSelection);
+    table->verticalHeader()->setVisible(false);
+    table->horizontalHeader()->setSectionResizeMode(QHeaderView::ResizeToContents);
+    table->horizontalHeader()->setStretchLastSection(true);
+    layout->addWidget(table);
+
+    auto populateTable = [this, table]() {
+        const QList<DataSource::HealthStatus> statuses = scraper->sourcesStatus();
+        table->setRowCount(static_cast<int>(statuses.size()));
+
+        for (int row = 0; row < statuses.size(); row++) {
+            const DataSource::HealthStatus& st = statuses[row];
+            QString stateStr;
+            if (!st.enabled) {
+                stateStr = tr("Disabled");
+            } else if (st.inProgress) {
+                stateStr = tr("Updating…");
+            } else if (!st.lastError.isEmpty()) {
+                stateStr = tr("Issue");
+            } else if (st.lastSuccess.isValid()) {
+                stateStr = tr("OK");
+            } else {
+                stateStr = tr("Pending");
+            }
+
+            const QString updatedStr = st.lastSuccess.isValid()
+                ? QLocale().toString(st.lastSuccess, QLocale::ShortFormat)
+                : tr("Never");
+
+            const QString countStr = st.lastSuccess.isValid()
+                ? QString::number(st.lastRecordCount)
+                : QString("—");
+
+            table->setItem(row, 0, new QTableWidgetItem(st.name));
+            table->setItem(row, 1, new QTableWidgetItem(stateStr));
+            table->setItem(row, 2, new QTableWidgetItem(updatedStr));
+            table->setItem(row, 3, new QTableWidgetItem(countStr));
+            table->setItem(row, 4, new QTableWidgetItem(st.lastError));
+        }
+    };
+
+    populateTable();
+    connect(scraper, &Scraper::sourceStatusChangedSignal, dialog, populateTable);
+
+    QHBoxLayout* buttonRow = new QHBoxLayout();
+    QPushButton* refreshButton = new QPushButton(tr("Refresh Now"), dialog);
+    connect(refreshButton, &QPushButton::clicked, this, &MainWindow::refreshSources);
+    buttonRow->addWidget(refreshButton);
+    buttonRow->addStretch();
+
+    QDialogButtonBox* buttons = new QDialogButtonBox(QDialogButtonBox::Close, dialog);
+    connect(buttons, &QDialogButtonBox::rejected, dialog, &QDialog::close);
+    buttonRow->addWidget(buttons);
+    layout->addLayout(buttonRow);
+
+    dialog->show();
+}
+
+void MainWindow::updateSourcesStatusButton()
+{
+    if (sourcesStatusButton == nullptr) {
+        return;
+    }
+
+    const QList<DataSource::HealthStatus> statuses = scraper->sourcesStatus();
+    int enabledCount = 0;
+    int okCount = 0;
+    int issueCount = 0;
+    int updatingCount = 0;
+    QStringList tooltipLines;
+
+    for (const DataSource::HealthStatus& st : statuses) {
+        if (!st.enabled) {
+            tooltipLines << tr("%1: disabled").arg(st.name);
+            continue;
+        }
+        enabledCount++;
+        if (st.inProgress) {
+            updatingCount++;
+            tooltipLines << tr("%1: updating…").arg(st.name);
+        } else if (!st.lastError.isEmpty()) {
+            issueCount++;
+            tooltipLines << tr("%1: %2").arg(st.name, st.lastError);
+        } else if (st.lastSuccess.isValid()) {
+            okCount++;
+            tooltipLines << tr("%1: OK (%2)").arg(st.name).arg(st.lastRecordCount);
+        } else {
+            tooltipLines << tr("%1: pending").arg(st.name);
+        }
+    }
+
+    if (updatingCount > 0) {
+        sourcesStatusButton->setText(tr("Updating sources…"));
+    } else if (issueCount > 0) {
+        sourcesStatusButton->setText(
+            issueCount == 1
+                ? tr("Sources: %1/%2 OK (1 issue)").arg(okCount).arg(enabledCount)
+                : tr("Sources: %1/%2 OK (%3 issues)").arg(okCount).arg(enabledCount).arg(issueCount)
+        );
+    } else {
+        sourcesStatusButton->setText(tr("Sources: %1/%2 OK").arg(okCount).arg(enabledCount));
+    }
+    sourcesStatusButton->setToolTip(tooltipLines.join("\n"));
 }
 
 void MainWindow::showAndRaise()

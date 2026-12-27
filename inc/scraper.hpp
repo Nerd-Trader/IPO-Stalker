@@ -17,8 +17,14 @@ public:
     ~Scraper();
 
     void start();
+    void refreshAll();
+    void setSourceEnabled(const QString& name, bool enabled);
+    QList<DataSource::HealthStatus> sourcesStatus() const;
 
     QList<DataSource*> dataSources;
+
+signals:
+    void sourceStatusChangedSignal();
 
 private:
     Db* db;

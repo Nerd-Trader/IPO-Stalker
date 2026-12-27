@@ -14,11 +14,15 @@ public:
 
 signals:
     void toggleRequested();
+    void refreshRequested();
+    void sourcesStatusRequested();
     void aboutRequested();
     void quitRequested();
 
 private:
     QAction *toggleAction;
+    QAction *refreshAction;
+    QAction *sourcesAction;
     QAction *aboutAction;
     QAction *quitAction;
 };
