@@ -1,7 +1,9 @@
 #include <QAction>
 #include <QApplication>
+#include <QCheckBox>
 #include <QClipboard>
 #include <QCloseEvent>
+#include <QComboBox>
 #include <QDebug>
 #include <QDesktopServices>
 #include <QDialog>
@@ -9,14 +11,18 @@
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
+#include <QFormLayout>
+#include <QGroupBox>
 #include <QHeaderView>
 #include <QHBoxLayout>
+#include <QLineEdit>
 #include <QLocale>
 #include <QMessageBox>
 #include <QMenu>
 #include <QPlainTextEdit>
 #include <QPushButton>
 #include <QScrollBar>
+#include <QSpinBox>
 #include <QStatusBar>
 #include <QTableWidget>
 #include <QTimer>
@@ -41,9 +47,14 @@
 #define UI_TABLE_COLUMN_INDEX_WEBSITE                  11
 
 #define UI_IPO_IMPORTANT_STR "🚩"
+#define UI_IPO_NOTES_STR     "📝"
 
-#define UI_ROLE_SORT_KEY  (Qt::UserRole + 1)
-#define UI_ROLE_IPO_ID    (Qt::UserRole + 2)
+#define UI_ROLE_SORT_KEY    (Qt::UserRole + 1)
+#define UI_ROLE_IPO_ID      (Qt::UserRole + 2)
+#define UI_ROLE_REGION      (Qt::UserRole + 3)
+#define UI_ROLE_STATUS      (Qt::UserRole + 4)
+#define UI_ROLE_IMPORTANT   (Qt::UserRole + 5)
+#define UI_ROLE_SEARCH_TEXT (Qt::UserRole + 6)
 
 #define UI_VISIBLE_HISTORY_DAYS   31
 #define UI_REFRESH_INTERVAL       (15 * 60) // Seconds
@@ -177,6 +188,7 @@ MainWindow::MainWindow() : QMainWindow(), ui(new Ui::MainWindow)
     }
 
     scraper = new Scraper(db, this);
+    applySourceSettings();
     connect(scraper, &Scraper::sourceStatusChangedSignal, this, &MainWindow::updateSourcesStatusButton);
 
     ui->setupUi(this);
@@ -191,6 +203,7 @@ MainWindow::MainWindow() : QMainWindow(), ui(new Ui::MainWindow)
     }
     windowGeometry = saveGeometry();
 
+    prepareFilterBar();
     prepareTable();
 
     applyStyle();
@@ -200,6 +213,7 @@ MainWindow::MainWindow() : QMainWindow(), ui(new Ui::MainWindow)
         connect(trayMenu, &TrayMenu::toggleRequested, this, &MainWindow::toggleHidden);
         connect(trayMenu, &TrayMenu::refreshRequested, this, &MainWindow::refreshSources);
         connect(trayMenu, &TrayMenu::sourcesStatusRequested, this, &MainWindow::showSourcesStatus);
+        connect(trayMenu, &TrayMenu::settingsRequested, this, &MainWindow::showSettings);
         connect(trayMenu, &TrayMenu::aboutRequested, this, &MainWindow::showAbout);
         connect(trayMenu, &TrayMenu::quitRequested, this, &MainWindow::quitApplication);
 
@@ -333,11 +347,36 @@ void MainWindow::bindShortcuts()
     addAction(refreshAction);
     connect(refreshAction, &QAction::triggered, this, &MainWindow::refreshSources);
 
-    // Hide the window (Escape)
+    // Focus filter bar (Ctrl+F / Cmd+F)
+    QAction* findAction = new QAction(this);
+    findAction->setShortcut(QKeySequence::Find);
+    addAction(findAction);
+    connect(findAction, &QAction::triggered, this, [this]() {
+        if (searchInput != nullptr) {
+            searchInput->setFocus();
+            searchInput->selectAll();
+        }
+    });
+
+    // Settings dialog (Ctrl+, / Cmd+,)
+    QAction* settingsAction = new QAction(this);
+    settingsAction->setShortcut(QKeySequence::Preferences);
+    if (settingsAction->shortcut().isEmpty()) {
+        settingsAction->setShortcut(QKeySequence("Ctrl+,"));
+    }
+    addAction(settingsAction);
+    connect(settingsAction, &QAction::triggered, this, &MainWindow::showSettings);
+
+    // Clear active search or hide the window (Escape)
     QAction* hideAction = new QAction(this);
     hideAction->setShortcut(QKeySequence(Qt::Key_Escape));
     addAction(hideAction);
     connect(hideAction, &QAction::triggered, this, [this]() {
+        if (searchInput != nullptr && (searchInput->hasFocus() || !searchInput->text().isEmpty())) {
+            searchInput->clear();
+            ui->treeWidget->setFocus();
+            return;
+        }
         if (trayIcon != nullptr) {
             hide();
         }
@@ -349,7 +388,8 @@ void MainWindow::checkNotifications()
     // Hours before the expected date at which to remind about flagged IPOs
     static const int thresholds[] = { 48, 24, 1 };
 
-    if (trayIcon == nullptr || !QSystemTrayIcon::supportsMessages()) {
+    if (!settings->getBool("Notifications/enabled", true) ||
+        trayIcon == nullptr || !QSystemTrayIcon::supportsMessages()) {
         return;
     }
 
@@ -420,7 +460,24 @@ QTreeWidgetItem* MainWindow::buildTreeWidgetItem(const Ipo* ipo) const
 
     ipoItem->setText(UI_TABLE_COLUMN_INDEX_ID, QString::number(ipo->id));
     ipoItem->setData(UI_TABLE_COLUMN_INDEX_ID, UI_ROLE_IPO_ID, ipo->id);
-    ipoItem->setText(UI_TABLE_COLUMN_INDEX_IMPORTANT, ipo->is_important ? UI_IPO_IMPORTANT_STR : "");
+    ipoItem->setData(UI_TABLE_COLUMN_INDEX_ID, UI_ROLE_REGION, static_cast<int>(ipo->region));
+    ipoItem->setData(UI_TABLE_COLUMN_INDEX_ID, UI_ROLE_STATUS, static_cast<int>(ipo->status));
+    ipoItem->setData(UI_TABLE_COLUMN_INDEX_ID, UI_ROLE_IMPORTANT, ipo->is_important);
+    ipoItem->setData(UI_TABLE_COLUMN_INDEX_ID, UI_ROLE_SEARCH_TEXT,
+        (ipo->company_name + " " + ipo->ticker + " " + ipo->stock_exchange + " " +
+         ipo->market_sector + " " + ipo->notes).toLower()
+    );
+    QString markers;
+    if (ipo->is_important) {
+        markers += UI_IPO_IMPORTANT_STR;
+    }
+    if (!ipo->notes.isEmpty()) {
+        if (!markers.isEmpty()) {
+            markers += " ";
+        }
+        markers += UI_IPO_NOTES_STR;
+    }
+    ipoItem->setText(UI_TABLE_COLUMN_INDEX_IMPORTANT, markers);
     ipoItem->setData(UI_TABLE_COLUMN_INDEX_IMPORTANT, UI_ROLE_SORT_KEY, ipo->is_important ? "1" : "0");
     ipoItem->setText(UI_TABLE_COLUMN_INDEX_NAME, ipo->company_name);
     ipoItem->setText(UI_TABLE_COLUMN_INDEX_TICKER, ipo->ticker);
@@ -467,14 +524,24 @@ QTreeWidgetItem* MainWindow::buildTreeWidgetItem(const Ipo* ipo) const
     }
 
     ipoItem->setTextAlignment(UI_TABLE_COLUMN_INDEX_IMPORTANT, Qt::AlignCenter);
-    ipoItem->setToolTip(UI_TABLE_COLUMN_INDEX_NAME, tr("Sources: %1").arg(ipo->sources.join(", ")));
+    QString nameTooltip = tr("Sources: %1").arg(ipo->sources.join(", "));
+    if (!ipo->notes.isEmpty()) {
+        nameTooltip += "\n" + tr("Notes: %1").arg(ipo->notes);
+    }
+    ipoItem->setToolTip(UI_TABLE_COLUMN_INDEX_NAME, nameTooltip);
 
     return ipoItem;
 }
 
+int MainWindow::visibleHistoryDays() const
+{
+    const int days = settings->getInt("UI/visibleHistoryDays", UI_VISIBLE_HISTORY_DAYS);
+    return qBound(7, days, 365);
+}
+
 bool MainWindow::checkIfThisIpoShouldBeDisplayed(const Ipo* ipo) const
 {
-    const QDateTime startDate = QDateTime::currentDateTime().addDays(-UI_VISIBLE_HISTORY_DAYS);
+    const QDateTime startDate = QDateTime::currentDateTime().addDays(-visibleHistoryDays());
 
     // Always keep flagged IPOs that haven't happened yet
     if (ipo->is_important && ipo->status != IPO_STATUS_PRICED && ipo->status != IPO_STATUS_WITHDRAWN) {
@@ -607,8 +674,20 @@ void MainWindow::prepareTable()
         if (updated == nullptr || !checkIfThisIpoShouldBeDisplayed(updated)) {
             redrawTable();
         } else {
-            item->setText(UI_TABLE_COLUMN_INDEX_IMPORTANT, updated->is_important ? UI_IPO_IMPORTANT_STR : "");
+            QString markers;
+            if (updated->is_important) {
+                markers += UI_IPO_IMPORTANT_STR;
+            }
+            if (!updated->notes.isEmpty()) {
+                if (!markers.isEmpty()) {
+                    markers += " ";
+                }
+                markers += UI_IPO_NOTES_STR;
+            }
+            item->setText(UI_TABLE_COLUMN_INDEX_IMPORTANT, markers);
             item->setData(UI_TABLE_COLUMN_INDEX_IMPORTANT, UI_ROLE_SORT_KEY, updated->is_important ? "1" : "0");
+            item->setData(UI_TABLE_COLUMN_INDEX_ID, UI_ROLE_IMPORTANT, updated->is_important);
+            applyFilters();
             if (updated->is_important) {
                 checkNotifications();
             }
@@ -692,9 +771,8 @@ void MainWindow::redrawTable()
         }
     }
     ui->treeWidget->verticalScrollBar()->setValue(scrollPosition);
+    applyFilters();
     ui->treeWidget->setUpdatesEnabled(true);
-
-    updateStatusBar();
 }
 
 void MainWindow::resizeEvent(QResizeEvent* event)
@@ -773,6 +851,10 @@ void MainWindow::showContextMenu(const QPoint& pos)
 
     menu.addSeparator();
 
+    menu.addAction(tr("Edit notes…"), this, [this, id]() {
+        editIpoNotes(id);
+    });
+
     menu.addAction(tr("Show history…"), this, [this, id]() {
         if (const Ipo* ipo = findIpo(id)) {
             showIpoHistory(ipo);
@@ -780,6 +862,35 @@ void MainWindow::showContextMenu(const QPoint& pos)
     });
 
     menu.exec(ui->treeWidget->viewport()->mapToGlobal(pos));
+}
+
+void MainWindow::editIpoNotes(int ipoId)
+{
+    const Ipo* ipo = findIpo(ipoId);
+    if (ipo == nullptr) {
+        return;
+    }
+
+    QDialog dialog(this);
+    dialog.setWindowTitle(tr("Notes — %1").arg(ipo->company_name));
+    dialog.resize(480, 240);
+
+    QVBoxLayout* layout = new QVBoxLayout(&dialog);
+
+    QPlainTextEdit* editor = new QPlainTextEdit(&dialog);
+    editor->setPlaceholderText(tr("Add personal notes about this IPO…"));
+    editor->setPlainText(ipo->notes);
+    layout->addWidget(editor);
+
+    QDialogButtonBox* buttons = new QDialogButtonBox(QDialogButtonBox::Save | QDialogButtonBox::Cancel, &dialog);
+    connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
+    connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+    layout->addWidget(buttons);
+
+    if (dialog.exec() == QDialog::Accepted) {
+        db->setNotes(ipoId, editor->toPlainText().trimmed());
+        redrawTable();
+    }
 }
 
 void MainWindow::showIpoHistory(const Ipo* ipo)
@@ -794,9 +905,12 @@ void MainWindow::showIpoHistory(const Ipo* ipo)
     QPlainTextEdit* text = new QPlainTextEdit(dialog);
     text->setReadOnly(true);
     text->setLineWrapMode(QPlainTextEdit::NoWrap);
-    text->setPlainText(
-        tr("Sources: %1").arg(ipo->sources.join(", ")) + "\n\n" + ipo->log
-    );
+    QString content = tr("Sources: %1").arg(ipo->sources.join(", "));
+    if (!ipo->notes.isEmpty()) {
+        content += "\n\n" + tr("Notes:") + "\n" + ipo->notes;
+    }
+    content += "\n\n" + ipo->log;
+    text->setPlainText(content);
     layout->addWidget(text);
 
     QDialogButtonBox* buttons = new QDialogButtonBox(QDialogButtonBox::Close, dialog);
@@ -804,6 +918,198 @@ void MainWindow::showIpoHistory(const Ipo* ipo)
     layout->addWidget(buttons);
 
     dialog->show();
+}
+
+void MainWindow::prepareFilterBar()
+{
+    QWidget* filterBar = new QWidget(this);
+    filterBar->setObjectName("filterBar");
+
+    QHBoxLayout* layout = new QHBoxLayout(filterBar);
+    layout->setContentsMargins(6, 4, 6, 4);
+    layout->setSpacing(6);
+
+    searchInput = new QLineEdit(filterBar);
+    searchInput->setPlaceholderText(tr("Filter by company, ticker, exchange, sector, notes… (Ctrl+F)"));
+    searchInput->setClearButtonEnabled(true);
+    layout->addWidget(searchInput, 1);
+
+    regionFilter = new QComboBox(filterBar);
+    regionFilter->addItem(tr("All Regions"), -1);
+    for (const IntKeyStrValPair& pair : ipoRegionKeyUiIpoRegionValTable) {
+        if (pair.key != IPO_REGION_UNKNOWN && pair.key != IPO_REGION_GLOBAL) {
+            regionFilter->addItem(QString::fromUtf8(pair.str), pair.key);
+        }
+    }
+    layout->addWidget(regionFilter);
+
+    statusFilter = new QComboBox(filterBar);
+    statusFilter->addItem(tr("All Statuses"), -1);
+    statusFilter->addItem(tr("Filed"), static_cast<int>(IPO_STATUS_FILED));
+    statusFilter->addItem(tr("Expected"), static_cast<int>(IPO_STATUS_EXPECTED));
+    statusFilter->addItem(tr("Listed"), static_cast<int>(IPO_STATUS_PRICED));
+    statusFilter->addItem(tr("Withdrawn"), static_cast<int>(IPO_STATUS_WITHDRAWN));
+    layout->addWidget(statusFilter);
+
+    flaggedOnlyFilter = new QCheckBox(tr("Flagged only"), filterBar);
+    layout->addWidget(flaggedOnlyFilter);
+
+    QToolButton* refreshButton = new QToolButton(filterBar);
+    refreshButton->setText(tr("Refresh"));
+    refreshButton->setToolTip(tr("Refresh all data sources (F5)"));
+    refreshButton->setAutoRaise(true);
+    refreshButton->setCursor(Qt::PointingHandCursor);
+    connect(refreshButton, &QToolButton::clicked, this, &MainWindow::refreshSources);
+    layout->addWidget(refreshButton);
+
+    QToolButton* settingsButton = new QToolButton(filterBar);
+    settingsButton->setText(tr("Settings"));
+    settingsButton->setToolTip(tr("Configure API keys, data sources, and display (Ctrl+,)"));
+    settingsButton->setAutoRaise(true);
+    settingsButton->setCursor(Qt::PointingHandCursor);
+    connect(settingsButton, &QToolButton::clicked, this, &MainWindow::showSettings);
+    layout->addWidget(settingsButton);
+
+    connect(searchInput, &QLineEdit::textChanged, this, &MainWindow::applyFilters);
+    connect(regionFilter, QOverload<int>::of(&QComboBox::currentIndexChanged), this, &MainWindow::applyFilters);
+    connect(statusFilter, QOverload<int>::of(&QComboBox::currentIndexChanged), this, &MainWindow::applyFilters);
+    connect(flaggedOnlyFilter, &QCheckBox::toggled, this, &MainWindow::applyFilters);
+
+    ui->verticalLayout->insertWidget(0, filterBar);
+}
+
+void MainWindow::applyFilters()
+{
+    const QString query = searchInput != nullptr ? searchInput->text().trimmed().toLower() : QString();
+    const int selectedRegion = regionFilter != nullptr ? regionFilter->currentData().toInt() : -1;
+    const int selectedStatus = statusFilter != nullptr ? statusFilter->currentData().toInt() : -1;
+    const bool flaggedOnly = flaggedOnlyFilter != nullptr && flaggedOnlyFilter->isChecked();
+
+    const int total = ui->treeWidget->topLevelItemCount();
+    for (int i = 0; i < total; i++) {
+        QTreeWidgetItem* item = ui->treeWidget->topLevelItem(i);
+        bool visible = true;
+
+        if (flaggedOnly && !item->data(UI_TABLE_COLUMN_INDEX_ID, UI_ROLE_IMPORTANT).toBool()) {
+            visible = false;
+        }
+        if (visible && selectedRegion >= 0 &&
+            item->data(UI_TABLE_COLUMN_INDEX_ID, UI_ROLE_REGION).toInt() != selectedRegion) {
+            visible = false;
+        }
+        if (visible && selectedStatus >= 0 &&
+            item->data(UI_TABLE_COLUMN_INDEX_ID, UI_ROLE_STATUS).toInt() != selectedStatus) {
+            visible = false;
+        }
+        if (visible && !query.isEmpty() &&
+            !item->data(UI_TABLE_COLUMN_INDEX_ID, UI_ROLE_SEARCH_TEXT).toString().contains(query)) {
+            visible = false;
+        }
+
+        item->setHidden(!visible);
+    }
+
+    updateStatusBar();
+}
+
+void MainWindow::applySourceSettings()
+{
+    for (DataSource* dataSource : scraper->dataSources) {
+        const QString key = QString("Sources/%1").arg(*dataSource->getName());
+        dataSource->setEnabled(settings->getBool(key, true));
+    }
+}
+
+void MainWindow::showSettings()
+{
+    showAndRaise();
+
+    QDialog dialog(this);
+    dialog.setWindowTitle(tr("Settings"));
+    dialog.setMinimumWidth(460);
+
+    QVBoxLayout* mainLayout = new QVBoxLayout(&dialog);
+
+    // API keys
+    QGroupBox* apiGroup = new QGroupBox(tr("API Keys"), &dialog);
+    QFormLayout* apiForm = new QFormLayout(apiGroup);
+    QHBoxLayout* finnhubRow = new QHBoxLayout();
+    QLineEdit* finnhubKeyEdit = new QLineEdit(apiGroup);
+    finnhubKeyEdit->setEchoMode(QLineEdit::Password);
+    finnhubKeyEdit->setPlaceholderText(tr("Optional free API key from finnhub.io"));
+    const QString oldFinnhubKey = settings->get("Secrets/finnhubApiKey").trimmed();
+    finnhubKeyEdit->setText(oldFinnhubKey);
+    QCheckBox* showKeyCheck = new QCheckBox(tr("Show"), apiGroup);
+    connect(showKeyCheck, &QCheckBox::toggled, finnhubKeyEdit, [finnhubKeyEdit](bool checked) {
+        finnhubKeyEdit->setEchoMode(checked ? QLineEdit::Normal : QLineEdit::Password);
+    });
+    finnhubRow->addWidget(finnhubKeyEdit, 1);
+    finnhubRow->addWidget(showKeyCheck);
+    apiForm->addRow(tr("Finnhub API Key:"), finnhubRow);
+    mainLayout->addWidget(apiGroup);
+
+    // Data sources
+    QGroupBox* sourcesGroup = new QGroupBox(tr("Enabled Data Sources"), &dialog);
+    QVBoxLayout* sourcesLayout = new QVBoxLayout(sourcesGroup);
+    QList<QPair<QString, QCheckBox*>> sourceChecks;
+    for (DataSource* dataSource : scraper->dataSources) {
+        const QString name = *dataSource->getName();
+        QCheckBox* cb = new QCheckBox(name, sourcesGroup);
+        cb->setChecked(dataSource->isEnabled());
+        sourcesLayout->addWidget(cb);
+        sourceChecks.append(qMakePair(name, cb));
+    }
+    mainLayout->addWidget(sourcesGroup);
+
+    // Display & notifications
+    QGroupBox* generalGroup = new QGroupBox(tr("Display & Notifications"), &dialog);
+    QFormLayout* generalForm = new QFormLayout(generalGroup);
+    QSpinBox* historySpin = new QSpinBox(generalGroup);
+    historySpin->setRange(7, 365);
+    historySpin->setSuffix(" " + tr("days"));
+    historySpin->setValue(visibleHistoryDays());
+    generalForm->addRow(tr("Show history:"), historySpin);
+
+    QCheckBox* notifyCheck = new QCheckBox(tr("Enable desktop notifications for flagged IPOs"), generalGroup);
+    notifyCheck->setChecked(settings->getBool("Notifications/enabled", true));
+    generalForm->addRow(QString(), notifyCheck);
+    mainLayout->addWidget(generalGroup);
+
+    QDialogButtonBox* buttons = new QDialogButtonBox(QDialogButtonBox::Save | QDialogButtonBox::Cancel, &dialog);
+    connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
+    connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+    mainLayout->addWidget(buttons);
+
+    if (dialog.exec() != QDialog::Accepted) {
+        return;
+    }
+
+    const QString newFinnhubKey = finnhubKeyEdit->text().trimmed();
+    settings->set("Secrets/finnhubApiKey", newFinnhubKey);
+    settings->set("UI/visibleHistoryDays", QString::number(historySpin->value()));
+    settings->set("Notifications/enabled", notifyCheck->isChecked() ? "true" : "false");
+
+    for (const QPair<QString, QCheckBox*>& entry : sourceChecks) {
+        const QString& name = entry.first;
+        const bool enabled = entry.second->isChecked();
+        settings->set(QString("Sources/%1").arg(name), enabled ? "true" : "false");
+
+        for (DataSource* ds : scraper->dataSources) {
+            if (*ds->getName() == name) {
+                const bool wasEnabled = ds->isEnabled();
+                ds->setEnabled(enabled);
+                const bool finnhubKeyAdded = (name == "finnhub.io" && !newFinnhubKey.isEmpty() && newFinnhubKey != oldFinnhubKey);
+                if (enabled && (!wasEnabled || finnhubKeyAdded)) {
+                    ds->refreshNow();
+                }
+                break;
+            }
+        }
+    }
+
+    redrawTable();
+    updateSourcesStatusButton();
+    checkNotifications();
 }
 
 void MainWindow::refreshSources()
@@ -973,8 +1279,20 @@ void MainWindow::toggleHidden()
 
 void MainWindow::updateStatusBar()
 {
-    const int count = ui->treeWidget->topLevelItemCount();
-    QString message = (count == 1) ? tr("1 IPO shown") : tr("%1 IPOs shown").arg(count);
+    const int total = ui->treeWidget->topLevelItemCount();
+    int visible = 0;
+    for (int i = 0; i < total; i++) {
+        if (!ui->treeWidget->topLevelItem(i)->isHidden()) {
+            visible++;
+        }
+    }
+
+    QString message;
+    if (visible != total) {
+        message = tr("%1 of %2 IPOs shown").arg(visible).arg(total);
+    } else {
+        message = (total == 1) ? tr("1 IPO shown") : tr("%1 IPOs shown").arg(total);
+    }
 
     if (lastUpdate.isValid()) {
         message += " · " + tr("last update at %1").arg(QLocale().toString(lastUpdate.time(), QLocale::ShortFormat));

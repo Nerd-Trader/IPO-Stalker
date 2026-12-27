@@ -16,6 +16,7 @@ signals:
     void toggleRequested();
     void refreshRequested();
     void sourcesStatusRequested();
+    void settingsRequested();
     void aboutRequested();
     void quitRequested();
 
@@ -23,6 +24,7 @@ private:
     QAction *toggleAction;
     QAction *refreshAction;
     QAction *sourcesAction;
+    QAction *settingsAction;
     QAction *aboutAction;
     QAction *quitAction;
 };
