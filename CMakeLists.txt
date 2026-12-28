@@ -42,6 +42,7 @@ add_library(${PROG_NAME}-core STATIC
     src/data-sources/otcbb-swingtradebot.cpp
     src/db.cpp
     src/html.cpp
+    src/ipo.cpp
     src/settings.cpp
     inc/common.hpp
     inc/data-source.hpp

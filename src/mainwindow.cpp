@@ -141,21 +141,6 @@ bool isSafeExternalUrl(const QUrl& url)
     return scheme == "http" || scheme == "https";
 }
 
-// When a source provides only a date (00:00:00), anchor reminders to 09:00 local time
-// instead of midnight so the 1-hour reminder fires on the morning of the IPO.
-QDateTime notificationTargetTime(const QDateTime& expectedDate)
-{
-    if (!expectedDate.isValid()) {
-        return expectedDate;
-    }
-
-    if (expectedDate.time() == QTime(0, 0)) {
-        return QDateTime(expectedDate.date(), QTime(9, 0));
-    }
-
-    return expectedDate;
-}
-
 // The most relevant date of an IPO, used for default ordering
 QDateTime mostRecentDate(const Ipo* ipo)
 {
@@ -403,7 +388,7 @@ void MainWindow::checkNotifications()
             continue;
         }
 
-        const QDateTime targetTime = notificationTargetTime(ipo.expected_date);
+        const QDateTime targetTime = ipo.expectedNotificationTime();
         const qint64 secondsLeft = now.secsTo(targetTime);
         if (secondsLeft < 0) {
             continue;
@@ -513,6 +498,16 @@ QTreeWidgetItem* MainWindow::buildTreeWidgetItem(const Ipo* ipo) const
             ipoItem->setText(cell.column, QLocale().toString(cell.date.date(), dateFormat));
             if (cell.date.date() < today) {
                 ipoItem->setForeground(cell.column, pastDateColor);
+            }
+        }
+
+        if (ipo->expected_date.isValid()) {
+            const QDateTime targetTime = ipo->expectedNotificationTime();
+            if (targetTime.isValid()) {
+                ipoItem->setToolTip(
+                    UI_TABLE_COLUMN_INDEX_EXPECTED_DATE,
+                    tr("Expected open (local time): %1").arg(QLocale().toString(targetTime.toLocalTime(), QLocale::ShortFormat))
+                );
             }
         }
 

@@ -62,4 +62,8 @@ struct Ipo {
     QString     notes;
     QString     meta;
     QString     log;
+
+    // Target timestamp for reminders: preserves explicit listing times (e.g. ASX),
+    // otherwise anchors date-only IPOs to the region's exchange open time & timezone.
+    QDateTime   expectedNotificationTime() const;
 };
