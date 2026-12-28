@@ -9,6 +9,7 @@
 #include <QDate>
 #include <QDebug>
 #include <QTemporaryDir>
+#include <QTimeZone>
 
 #include "data-sources/asx.hpp"
 #include "data-sources/euronext.hpp"
@@ -456,6 +457,63 @@ static void testDbSqlite()
     }
 }
 
+static void testNotificationTime()
+{
+    // Invalid expected_date stays invalid
+    Ipo empty;
+    CHECK(!empty.expectedNotificationTime().isValid());
+
+    // Tokyo (JST, UTC+9, no DST): 09:00 JST == 00:00 UTC same day
+    Ipo jpx;
+    jpx.region = IPO_REGION_EA_JAPAN;
+    jpx.expected_date = QDateTime(QDate(2026, 12, 27), QTime(0, 0));
+    const QDateTime jpxTarget = jpx.expectedNotificationTime();
+    CHECK(jpxTarget.isValid());
+    CHECK_EQ(jpxTarget.date(), QDate(2026, 12, 27));
+    CHECK_EQ(jpxTarget.time(), QTime(9, 0));
+    CHECK_EQ(jpxTarget.toUTC().date(), QDate(2026, 12, 27));
+    CHECK_EQ(jpxTarget.toUTC().time(), QTime(0, 0));
+
+    // India (IST, UTC+5:30, no DST): 09:15 IST == 03:45 UTC same day
+    Ipo nse;
+    nse.region = IPO_REGION_SA_INDIA;
+    nse.expected_date = QDateTime(QDate(2026, 4, 10), QTime(0, 0));
+    const QDateTime nseTarget = nse.expectedNotificationTime();
+    CHECK_EQ(nseTarget.time(), QTime(9, 15));
+    CHECK_EQ(nseTarget.toUTC().time(), QTime(3, 45));
+
+    // US (America/New_York): 09:30 ET in winter (EST, UTC-5) and summer (EDT, UTC-4)
+    Ipo usWinter;
+    usWinter.region = IPO_REGION_NA_USA;
+    usWinter.expected_date = QDateTime(QDate(2026, 1, 15), QTime(0, 0));
+    CHECK_EQ(usWinter.expectedNotificationTime().time(), QTime(9, 30));
+    CHECK_EQ(usWinter.expectedNotificationTime().toUTC().time(), QTime(14, 30));
+
+    if (QTimeZone("America/New_York").isValid()) {
+        Ipo usSummer;
+        usSummer.region = IPO_REGION_NA_USA;
+        usSummer.expected_date = QDateTime(QDate(2026, 7, 15), QTime(0, 0));
+        CHECK_EQ(usSummer.expectedNotificationTime().time(), QTime(9, 30));
+        CHECK_EQ(usSummer.expectedNotificationTime().toUTC().time(), QTime(13, 30));
+    }
+
+    // Explicit listing timestamp (e.g. ASX 12:00pm AEDT) is preserved verbatim
+    Ipo asx;
+    asx.region = IPO_REGION_OC_AUSTRALIA;
+    asx.expected_date = DataSourceAsx::parseDateTime("Thursday 12 November 2026 12.00pm AEDT");
+    const QDateTime asxTarget = asx.expectedNotificationTime();
+    CHECK_EQ(asxTarget.time(), QTime(12, 0));
+    CHECK_EQ(asxTarget.offsetFromUtc(), 11 * 3600);
+    CHECK_EQ(asxTarget.toUTC().time(), QTime(1, 0));
+
+    // Unknown region falls back to 09:00 local time
+    Ipo unknown;
+    unknown.region = IPO_REGION_UNKNOWN;
+    unknown.expected_date = QDateTime(QDate(2026, 11, 12), QTime(0, 0));
+    CHECK_EQ(unknown.expectedNotificationTime().date(), QDate(2026, 11, 12));
+    CHECK_EQ(unknown.expectedNotificationTime().time(), QTime(9, 0));
+}
+
 int main(int argc, char** argv)
 {
     QCoreApplication app(argc, argv);
@@ -470,6 +528,7 @@ int main(int argc, char** argv)
     testSwingtradebot();
     testMerge();
     testDbSqlite();
+    testNotificationTime();
 
     qInfo().noquote() << QString("%1 checks, %2 failure(s)").arg(checks).arg(failures);
 
